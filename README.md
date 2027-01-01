@@ -7,9 +7,10 @@ The plugin id is `smart-attachment`.
 ```bash
 npm install
 npm run dev
+just link /path/to/vault
 ```
 
-Copy `main.js` and `manifest.json` into the vault plugin folder, then enable the plugin in Obsidian.
+`just link` symlinks this repo to `<vault>/.obsidian/plugins/smart-attachment`, then enables it. The vault directory name is used as the Obsidian vault name.
 
 ## Build
 
