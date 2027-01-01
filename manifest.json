@@ -1,0 +1,10 @@
+{
+	"id": "smart-attachment",
+	"name": "Smart Attachment",
+	"version": "0.1.0",
+	"minAppVersion": "1.5.0",
+	"description": "Smart attachment handling for Obsidian.",
+	"author": "satoru",
+	"authorUrl": "https://github.com/suzaku",
+	"isDesktopOnly": false
+}
