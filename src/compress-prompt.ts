@@ -4,8 +4,6 @@ import { imageFormatForExtension } from './media-file';
 
 /** Long enough to read the file info, short enough that ignoring it does nothing. */
 const PROMPT_DURATION_MS = 15_000;
-/** Avoid flashing a notice when encoding finishes immediately. */
-const COMPRESSING_NOTICE_DELAY_MS = 200;
 const WEBP_MIME = 'image/webp';
 /** 80% quality for canvas WebP encoding. */
 const WEBP_QUALITY = 0.8;
@@ -53,7 +51,7 @@ export function promptToCompressImage(app: App, file: TFile, size: number): void
 			notice.hide();
 		}
 		if (compress) {
-			void compressAndConfirm(app, file, promptSession);
+			new CompressResultModal(app, file, size, promptSession).open();
 		}
 	};
 
@@ -93,55 +91,8 @@ export function promptToCompressImage(app: App, file: TFile, size: number): void
 	}, PROMPT_DURATION_MS);
 }
 
-async function compressAndConfirm(app: App, file: TFile, promptSession: number): Promise<void> {
-	if (!isCurrentSession(promptSession)) {
-		return;
-	}
-
-	const compressing: Notice[] = [];
-	const pendingNotice = window.setTimeout(() => {
-		if (!isCurrentSession(promptSession)) {
-			return;
-		}
-		const compressingNotice = new Notice(`Compressing ${file.name}`, 0);
-		openPrompts.add(compressingNotice);
-		compressing.push(compressingNotice);
-	}, COMPRESSING_NOTICE_DELAY_MS);
-
-	try {
-		const current = app.vault.getAbstractFileByPath(file.path);
-		if (!(current instanceof TFile)) {
-			throw new Error('File no longer exists');
-		}
-		const original = await app.vault.readBinary(current);
-		const compressed = await encodeCanvasWebp(original, mimeTypeFor(current));
-		if (!isCurrentSession(promptSession)) {
-			return;
-		}
-		if (!(app.vault.getAbstractFileByPath(current.path) instanceof TFile)) {
-			throw new Error('File no longer exists');
-		}
-		new CompressResultModal(app, {
-			file: current,
-			originalSize: original.byteLength,
-			compressed,
-			note: compressionNote(current, original),
-		}, promptSession).open();
-	} catch (error) {
-		if (isCurrentSession(promptSession)) {
-			notifyFailure('compress', file.name, error);
-		}
-	} finally {
-		window.clearTimeout(pendingNotice);
-		const compressingNotice = compressing.pop();
-		if (compressingNotice) {
-			openPrompts.delete(compressingNotice);
-			compressingNotice.hide();
-		}
-	}
-}
-
 class CompressResultModal extends Modal {
+	private offer: CompressionOffer | null = null;
 	private previewUrl: string | null = null;
 	private replaceButton: ButtonComponent | null = null;
 	private cancelButton: ButtonComponent | null = null;
@@ -152,7 +103,8 @@ class CompressResultModal extends Modal {
 
 	constructor(
 		app: App,
-		private readonly offer: CompressionOffer,
+		private readonly file: TFile,
+		private readonly knownSize: number,
 		private readonly promptSession: number,
 	) {
 		super(app);
@@ -160,19 +112,93 @@ class CompressResultModal extends Modal {
 	}
 
 	onOpen(): void {
-		const { contentEl, offer } = this;
-		contentEl.empty();
-		contentEl.addClass('smart-attachment-compress-result');
-		this.setTitle('Compressed image');
+		this.contentEl.addClass('smart-attachment-compress-result');
 		this.modalEl.addClass('smart-attachment-compress-modal');
+		this.renderPending();
+		// Let the working state paint before canvas encoding blocks the main thread.
+		const win = this.containerEl.ownerDocument.defaultView ?? window;
+		win.requestAnimationFrame(() => {
+			win.requestAnimationFrame(() => {
+				if (!this.closed) {
+					void this.runCompression();
+				}
+			});
+		});
+	}
+
+	private renderPending(): void {
+		const { contentEl, file } = this;
+		this.resetContent();
+		this.setTitle('Compressing');
+		this.modalEl.setAttribute('aria-busy', 'true');
+
+		const pending = contentEl.createDiv({ cls: 'smart-attachment-compress-pending' });
+		pending.setAttribute('role', 'status');
+		pending.setAttribute('aria-live', 'polite');
+		pending.createDiv({ cls: 'smart-attachment-compress-spinner', attr: { 'aria-hidden': 'true' } });
+		pending.createDiv({
+			cls: 'smart-attachment-compress-pending-name',
+			text: file.name,
+			title: file.path,
+		});
+		pending.createDiv({
+			cls: 'smart-attachment-compress-pending-status',
+			text: 'Encoding WebP at 80%',
+		});
+		const meta = this.pendingMeta();
+		if (meta) {
+			pending.createDiv({
+				cls: 'smart-attachment-compress-result-meta',
+				text: meta,
+			});
+		}
+		this.renderClose('Cancel');
+	}
+
+	private async runCompression(): Promise<void> {
+		try {
+			const current = this.app.vault.getAbstractFileByPath(this.file.path);
+			if (!(current instanceof TFile)) {
+				throw new Error('File no longer exists');
+			}
+			const original = await this.app.vault.readBinary(current);
+			if (!this.canShowResult()) {
+				return;
+			}
+			const compressed = await encodeCanvasWebp(original, mimeTypeFor(current));
+			if (!this.canShowResult()) {
+				return;
+			}
+			if (!(this.app.vault.getAbstractFileByPath(current.path) instanceof TFile)) {
+				throw new Error('File no longer exists');
+			}
+			this.renderResult({
+				file: current,
+				originalSize: original.byteLength,
+				compressed,
+				note: compressionNote(current, original),
+			});
+		} catch (error) {
+			if (this.canShowResult()) {
+				this.renderFailure(error);
+			}
+		}
+	}
+
+	private renderResult(offer: CompressionOffer): void {
+		this.offer = offer;
+		const { contentEl } = this;
+		this.resetContent();
+		this.setTitle('Compressed WebP');
+		this.modalEl.setAttribute('aria-busy', 'false');
 
 		this.previewUrl = URL.createObjectURL(new Blob([offer.compressed], { type: WEBP_MIME }));
 		const preview = contentEl.createEl('button', {
 			cls: 'smart-attachment-compress-preview-button',
 			attr: {
 				type: 'button',
-				'aria-label': `View larger preview of ${offer.file.name}`,
-				title: 'View larger',
+				'aria-label': 'Inspect the compressed WebP',
+				title: 'Inspect the compressed WebP',
 			},
 		});
 		this.previewButton = preview;
@@ -184,21 +210,16 @@ class CompressResultModal extends Modal {
 				draggable: 'false',
 			},
 		});
+		preview.createSpan({
+			cls: 'smart-attachment-compress-preview-badge',
+			text: 'Compressed',
+		});
 		preview.addEventListener('click', () => {
 			this.openPreview(previewImage);
 		});
 		contentEl.createDiv({
-			cls: 'smart-attachment-compress-result-note',
-			text: 'Click the preview to inspect it.',
-		});
-		contentEl.createDiv({
-			cls: 'smart-attachment-compress-result-name',
-			text: offer.file.name,
-			title: offer.file.path,
-		});
-		contentEl.createDiv({
 			cls: 'smart-attachment-compress-result-size',
-			text: `WebP · ${formatBytes(offer.compressed.byteLength)}`,
+			text: `Compressed WebP · ${formatBytes(offer.compressed.byteLength)}`,
 		});
 
 		const savings = describeSavings(offer.originalSize, offer.compressed.byteLength);
@@ -210,7 +231,12 @@ class CompressResultModal extends Modal {
 		});
 		contentEl.createDiv({
 			cls: 'smart-attachment-compress-result-meta',
-			text: `From ${formatLabel(offer.file)} · ${formatBytes(offer.originalSize)}`,
+			text: `Original ${offer.file.name} · ${formatLabel(offer.file)} · ${formatBytes(offer.originalSize)}`,
+			title: offer.file.path,
+		});
+		contentEl.createDiv({
+			cls: 'smart-attachment-compress-result-note',
+			text: 'Click the preview to inspect the compressed image.',
 		});
 
 		let destinationName: string | null = null;
@@ -250,6 +276,61 @@ class CompressResultModal extends Modal {
 		}
 	}
 
+	private renderFailure(error: unknown): void {
+		this.offer = null;
+		this.resetContent();
+		this.setTitle('Could not compress');
+		this.modalEl.setAttribute('aria-busy', 'false');
+		this.contentEl.createDiv({
+			cls: 'smart-attachment-compress-pending-name',
+			text: this.file.name,
+			title: this.file.path,
+		});
+		this.contentEl.createDiv({
+			cls: 'smart-attachment-compress-result-note',
+			text: errorDetail(error),
+		});
+		this.renderClose('Close');
+	}
+
+	private renderClose(label: string): void {
+		const actions = this.contentEl.createDiv({
+			cls: 'smart-attachment-compress-result-actions modal-button-container',
+		});
+		this.cancelButton = new ButtonComponent(actions)
+			.setButtonText(label)
+			.onClick(() => {
+				this.close();
+			});
+	}
+
+	private resetContent(): void {
+		this.previewButton = null;
+		this.replaceButton = null;
+		this.cancelButton = null;
+		if (this.previewUrl) {
+			URL.revokeObjectURL(this.previewUrl);
+			this.previewUrl = null;
+		}
+		this.contentEl.empty();
+	}
+
+	private pendingMeta(): string {
+		const parts: string[] = [];
+		const format = formatLabel(this.file);
+		if (format) {
+			parts.push(format);
+		}
+		if (this.knownSize > 0) {
+			parts.push(formatBytes(this.knownSize));
+		}
+		return parts.join(' · ');
+	}
+
+	private canShowResult(): boolean {
+		return !this.closed && isCurrentSession(this.promptSession);
+	}
+
 	onClose(): void {
 		super.onClose();
 		this.closed = true;
@@ -269,8 +350,8 @@ class CompressResultModal extends Modal {
 		}
 		const lightbox = new ImageLightbox(this.app, {
 			src: this.previewUrl,
-			alt: `Compressed preview of ${this.offer.file.name}`,
-			title: this.offer.file.name,
+			alt: 'Compressed WebP preview',
+			title: 'Compressed WebP',
 			sourceEl,
 		});
 		this.lightbox = lightbox;
@@ -286,18 +367,19 @@ class CompressResultModal extends Modal {
 	}
 
 	private async accept(): Promise<void> {
-		if (this.closed || this.replacing) {
+		const offer = this.offer;
+		if (!offer || this.closed || this.replacing) {
 			return;
 		}
 		this.replacing = true;
 		this.setBusy(true);
 		try {
-			const destination = await replaceWithWebp(this.app, this.offer.file, this.offer.compressed);
+			const destination = await replaceWithWebp(this.app, offer.file, offer.compressed);
 			if (!this.closed) {
 				this.close();
 			}
 			if (isCurrentSession(this.promptSession)) {
-				new Notice(replacedMessage(this.offer, destination));
+				new Notice(replacedMessage(offer, destination));
 			}
 		} catch (error) {
 			this.replacing = false;
@@ -305,7 +387,7 @@ class CompressResultModal extends Modal {
 				this.setBusy(false);
 			}
 			if (isCurrentSession(this.promptSession)) {
-				notifyFailure('replace', this.offer.file.name, error);
+				notifyFailure('replace', offer.file.name, error);
 			}
 		}
 	}
