@@ -78,18 +78,57 @@
 	border-radius: var(--radius-s);
 }
 
-.smart-attachment-compress-preview-badge {
-	position: absolute;
-	top: 0.35rem;
-	inset-inline-start: 0.35rem;
-	padding: 0.1em 0.45em;
-	border-radius: var(--radius-s);
-	background: rgba(0, 0, 0, 0.72);
-	color: #fff;
+.smart-attachment-compress-compare {
+	width: 100%;
+	margin-top: 0.65em;
+	border-collapse: collapse;
+}
+
+.smart-attachment-compress-compare th,
+.smart-attachment-compress-compare td {
+	padding: 0.4em 0.75em 0.4em 0;
+	border-bottom: 1px solid var(--background-modifier-border);
+	font-weight: var(--font-normal);
+}
+
+.smart-attachment-compress-compare th:last-child,
+.smart-attachment-compress-compare td:last-child {
+	padding-inline-end: 0;
+}
+
+.smart-attachment-compress-compare thead th {
 	font-size: var(--font-ui-smaller);
-	font-weight: var(--font-semibold);
-	line-height: 1.4;
-	pointer-events: none;
+	color: var(--text-faint);
+	text-align: end;
+	border-bottom: none;
+	padding-bottom: 0.15em;
+}
+
+.smart-attachment-compress-compare thead th:first-child {
+	text-align: start;
+}
+
+.smart-attachment-compress-compare tbody tr:last-child th,
+.smart-attachment-compress-compare tbody tr:last-child td {
+	border-bottom: none;
+}
+
+.smart-attachment-compress-compare tbody th {
+	text-align: start;
+	color: var(--text-muted);
+}
+
+.smart-attachment-compress-compare td {
+	text-align: end;
+	font-variant-numeric: tabular-nums;
+}
+
+.smart-attachment-compress-compare td.is-empty {
+	color: var(--text-faint);
+}
+
+.smart-attachment-compress-compare td.is-larger {
+	color: var(--text-warning);
 }
 
 .smart-attachment-compress-preview-button:focus-visible {
@@ -211,15 +250,6 @@
 
 body.is-grabbing .smart-attachment-image-lightbox-image {
 	cursor: grabbing;
-}
-
-.smart-attachment-compress-result-size,
-.smart-attachment-compress-result-savings {
-	font-weight: var(--font-semibold);
-}
-
-.smart-attachment-compress-result-savings.is-larger {
-	color: var(--text-warning);
 }
 
 .smart-attachment-compress-result-actions {

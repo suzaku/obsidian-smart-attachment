@@ -143,7 +143,7 @@ class CompressResultModal extends Modal {
 		});
 		pending.createDiv({
 			cls: 'smart-attachment-compress-pending-status',
-			text: 'Encoding WebP at 80%',
+			text: `Encoding WebP at ${webpQualityLabel()}`,
 		});
 		const meta = this.pendingMeta();
 		if (meta) {
@@ -210,53 +210,18 @@ class CompressResultModal extends Modal {
 				draggable: 'false',
 			},
 		});
-		preview.createSpan({
-			cls: 'smart-attachment-compress-preview-badge',
-			text: 'Compressed',
-		});
 		preview.addEventListener('click', () => {
 			this.openPreview(previewImage);
 		});
-		contentEl.createDiv({
-			cls: 'smart-attachment-compress-result-size',
-			text: `Compressed WebP · ${formatBytes(offer.compressed.byteLength)}`,
-		});
-
-		const savings = describeSavings(offer.originalSize, offer.compressed.byteLength);
-		contentEl.createDiv({
-			cls: savings.larger
-				? 'smart-attachment-compress-result-savings is-larger'
-				: 'smart-attachment-compress-result-savings',
-			text: savings.text,
-		});
-		contentEl.createDiv({
-			cls: 'smart-attachment-compress-result-meta',
-			text: `Original ${offer.file.name} · ${formatLabel(offer.file)} · ${formatBytes(offer.originalSize)}`,
-			title: offer.file.path,
-		});
-		contentEl.createDiv({
-			cls: 'smart-attachment-compress-result-note',
-			text: 'Click the preview to inspect the compressed image.',
-		});
-
-		let destinationName: string | null = null;
-		try {
-			destinationName = renamedWebpName(this.app, offer.file);
-		} catch {
-			destinationName = null;
-		}
-		if (destinationName) {
-			contentEl.createDiv({
-				cls: 'smart-attachment-compress-result-note',
-				text: `Replaces ${offer.file.name} with ${destinationName}`,
-			});
-		}
+		this.renderComparison(contentEl, offer);
 		if (offer.note) {
 			contentEl.createDiv({
 				cls: 'smart-attachment-compress-result-note',
 				text: offer.note,
 			});
 		}
+
+		const savings = describeSavings(offer.originalSize, offer.compressed.byteLength);
 
 		const actions = contentEl.createDiv({
 			cls: 'smart-attachment-compress-result-actions modal-button-container',
@@ -274,6 +239,30 @@ class CompressResultModal extends Modal {
 		if (!savings.larger) {
 			this.replaceButton.setCta();
 		}
+	}
+
+	private renderComparison(parent: HTMLElement, offer: CompressionOffer): void {
+		const table = parent.createEl('table', { cls: 'smart-attachment-compress-compare' });
+		appendCompareHeader(table);
+		const body = table.createEl('tbody');
+		const originalLabel = formatLabel(offer.file);
+		const savings = savingsPercent(offer.originalSize, offer.compressed.byteLength);
+		appendCompareRow(
+			body,
+			originalLabel ? `Original · ${originalLabel}` : 'Original',
+			formatBytes(offer.originalSize),
+			'—',
+			'—',
+			false,
+		);
+		appendCompareRow(
+			body,
+			'WebP',
+			formatBytes(offer.compressed.byteLength),
+			webpQualityLabel(),
+			savings.text,
+			savings.larger,
+		);
 	}
 
 	private renderFailure(error: unknown): void {
@@ -520,12 +509,6 @@ async function replaceWithWebp(app: App, file: TFile, compressed: ArrayBuffer): 
 	return destination;
 }
 
-function renamedWebpName(app: App, file: TFile): string | null {
-	const destination = webpDestination(app, file);
-	const name = fileName(destination);
-	return name === file.name ? null : name;
-}
-
 function webpDestination(app: App, file: TFile): string {
 	if (file.extension.toLowerCase() === 'webp') {
 		return file.path;
@@ -687,6 +670,56 @@ function describeImage(file: TFile, size: number): string {
 
 function formatLabel(file: TFile): string {
 	return imageFormatForExtension(file.extension)?.id.toUpperCase() ?? file.extension.toUpperCase();
+}
+
+function webpQualityLabel(): string {
+	return `${Math.round(WEBP_QUALITY * 100)}%`;
+}
+
+function appendCompareHeader(table: HTMLTableElement): void {
+	const row = table.createEl('thead').createEl('tr');
+	row.createEl('th', { attr: { scope: 'col' } });
+	row.createEl('th', { text: 'Size', attr: { scope: 'col' } });
+	row.createEl('th', { text: 'Quality', attr: { scope: 'col' } });
+	row.createEl('th', { text: 'Saves', attr: { scope: 'col' } });
+}
+
+function appendCompareRow(
+	body: HTMLElement,
+	label: string,
+	size: string,
+	quality: string,
+	savings: string,
+	larger: boolean,
+): void {
+	const row = body.createEl('tr');
+	row.createEl('th', { text: label, attr: { scope: 'row' } });
+	row.createEl('td', { text: size });
+	const qualityCell = row.createEl('td', { text: quality });
+	const savingsCell = row.createEl('td', { text: savings });
+	if (quality === '—') {
+		qualityCell.addClass('is-empty');
+	}
+	if (savings === '—') {
+		savingsCell.addClass('is-empty');
+	} else if (larger) {
+		savingsCell.addClass('is-larger');
+	}
+}
+
+function savingsPercent(originalSize: number, compressedSize: number): Savings {
+	if (originalSize <= 0) {
+		return { text: '—', larger: compressedSize > originalSize };
+	}
+	const saved = originalSize - compressedSize;
+	if (saved === 0) {
+		return { text: '0%', larger: false };
+	}
+	const percent = formatPercent((Math.abs(saved) / originalSize) * 100);
+	if (saved > 0) {
+		return { text: percent, larger: false };
+	}
+	return { text: `−${percent}`, larger: true };
 }
 
 function describeSavings(originalSize: number, compressedSize: number): Savings {
