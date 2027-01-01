@@ -1,0 +1,180 @@
+.smart-attachment-compress-prompt {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35em;
+	white-space: normal;
+}
+
+.smart-attachment-compress-prompt-name,
+.smart-attachment-compress-result-name {
+	font-weight: var(--font-semibold);
+	overflow-wrap: anywhere;
+}
+
+.smart-attachment-compress-prompt-meta,
+.smart-attachment-compress-result-meta,
+.smart-attachment-compress-result-note {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	overflow-wrap: anywhere;
+}
+
+.smart-attachment-compress-result {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45em;
+}
+
+.smart-attachment-compress-preview-button {
+	all: unset;
+	align-self: center;
+	display: block;
+	max-width: 100%;
+	cursor: zoom-in;
+	border-radius: var(--radius-s);
+}
+
+.smart-attachment-compress-preview-button:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+
+.smart-attachment-compress-preview-button:disabled {
+	cursor: default;
+}
+
+.smart-attachment-compress-preview {
+	display: block;
+	max-width: 100%;
+	max-height: min(16rem, 40vh);
+	object-fit: contain;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	background: var(--background-primary);
+}
+
+.smart-attachment-compress-preview-button:hover:not(:disabled) .smart-attachment-compress-preview,
+.smart-attachment-compress-preview-button:focus-visible .smart-attachment-compress-preview {
+	border-color: var(--interactive-accent);
+}
+
+.smart-attachment-image-lightbox.modal-container {
+	--dialog-width: 100vw;
+	--dialog-max-width: 100vw;
+	--dialog-max-height: 100vh;
+	--modal-width: 100vw;
+	--modal-height: 100vh;
+	align-items: stretch;
+	justify-content: stretch;
+	padding: 0;
+}
+
+.smart-attachment-image-lightbox .modal-bg {
+	background-color: var(--lightbox-background, #000) !important;
+	opacity: 0.9 !important;
+}
+
+.smart-attachment-image-lightbox.modal-container .modal {
+	width: 100%;
+	height: 100%;
+	max-width: none;
+	max-height: none;
+	margin: 0;
+	padding: 0;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	background: transparent;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.smart-attachment-image-lightbox .modal-header {
+	position: absolute;
+	inset-inline: 0;
+	top: 0;
+	z-index: 2;
+	justify-content: center;
+	pointer-events: none;
+	border: none;
+	background: linear-gradient(to bottom, rgba(0, 0, 0, 0.45), transparent);
+	padding-top: max(var(--safe-area-inset-top), var(--size-4-2));
+	min-height: calc(max(var(--safe-area-inset-top), var(--size-4-2)) + var(--touch-size-m, 2.5rem));
+}
+
+.smart-attachment-image-lightbox .modal-title {
+	color: var(--lightbox-titlebar-color, #fff);
+	text-align: center;
+	max-width: calc(100% - var(--size-4-12));
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.smart-attachment-image-lightbox .modal-header-button {
+	color: #fff;
+	visibility: visible;
+	z-index: 3;
+}
+
+.smart-attachment-image-lightbox .modal-content {
+	flex: 1;
+	height: 100%;
+	padding: 0;
+	overflow: hidden;
+	display: flex;
+}
+
+.smart-attachment-image-lightbox-stage {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+	touch-action: none;
+}
+
+.smart-attachment-image-lightbox-image {
+	max-width: 100%;
+	max-height: 100%;
+	object-fit: contain;
+	transform-origin: center center;
+	cursor: zoom-in;
+	user-select: none;
+	-webkit-user-drag: none;
+}
+
+.smart-attachment-image-lightbox.is-zoomed .smart-attachment-image-lightbox-image {
+	cursor: grab;
+}
+
+body.is-grabbing .smart-attachment-image-lightbox-image {
+	cursor: grabbing;
+}
+
+.smart-attachment-compress-result-size,
+.smart-attachment-compress-result-savings {
+	font-weight: var(--font-semibold);
+}
+
+.smart-attachment-compress-result-savings.is-larger {
+	color: var(--text-warning);
+}
+
+.smart-attachment-compress-result-actions {
+	display: flex;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 0.5em;
+	margin-top: 0.35em;
+}
+
+.smart-attachment-compress-prompt-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5em;
+	margin-top: 0.15em;
+}

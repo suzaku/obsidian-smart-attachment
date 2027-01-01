@@ -158,6 +158,14 @@ export class VideoFile {
 
 export type MediaFile = ImageFile | VideoFile;
 
+export function imageFormatForExtension(extension: string): ImageFormat | null {
+	const normalized = extension.trim().replace(/^\./, '').toLowerCase();
+	if (!normalized) {
+		return null;
+	}
+	return imageFormats.find((format) => format.matchesExtension(normalized)) ?? null;
+}
+
 export function detectMediaFile(file: File): MediaFile | null {
 	const format = detectFormat(normalizeMimeType(file.type), extensionOf(file.name));
 	if (!format) {
