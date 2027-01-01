@@ -7,11 +7,15 @@
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
 		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+		"lint": "biome check .",
+		"lint:fix": "biome check --write .",
+		"lint:staged": "biome check --staged --files-ignore-unknown=true --no-errors-on-unmatched",
 		"version": "node version-bump.mjs && git add manifest.json versions.json"
 	},
 	"keywords": [],
 	"license": "MIT",
 	"devDependencies": {
+		"@biomejs/biome": "^2.6.12",
 		"@types/node": "^22.15.17",
 		"esbuild": "0.25.5",
 		"obsidian": "latest",

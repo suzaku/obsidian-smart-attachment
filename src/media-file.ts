@@ -17,11 +17,7 @@ abstract class MediaFormat {
 export class ImageFormat extends MediaFormat {
 	readonly kind = 'image' as const;
 
-	private constructor(
-		id: string,
-		extensions: readonly string[],
-		mimeTypes: readonly string[],
-	) {
+	private constructor(id: string, extensions: readonly string[], mimeTypes: readonly string[]) {
 		super(id, extensions, mimeTypes);
 	}
 
@@ -30,18 +26,10 @@ export class ImageFormat extends MediaFormat {
 		['jpg', 'jpeg', 'jpe', 'jfif'],
 		['image/jpeg', 'image/jpg', 'image/pjpeg'],
 	);
-	static readonly Png = new ImageFormat(
-		'png',
-		['png'],
-		['image/png', 'image/x-png'],
-	);
+	static readonly Png = new ImageFormat('png', ['png'], ['image/png', 'image/x-png']);
 	static readonly Gif = new ImageFormat('gif', ['gif'], ['image/gif']);
 	static readonly Webp = new ImageFormat('webp', ['webp'], ['image/webp']);
-	static readonly Svg = new ImageFormat(
-		'svg',
-		['svg', 'svgz'],
-		['image/svg+xml'],
-	);
+	static readonly Svg = new ImageFormat('svg', ['svg', 'svgz'], ['image/svg+xml']);
 	static readonly Bmp = new ImageFormat(
 		'bmp',
 		['bmp'],
@@ -60,11 +48,7 @@ export class ImageFormat extends MediaFormat {
 export class VideoFormat extends MediaFormat {
 	readonly kind = 'video' as const;
 
-	private constructor(
-		id: string,
-		extensions: readonly string[],
-		mimeTypes: readonly string[],
-	) {
+	private constructor(id: string, extensions: readonly string[], mimeTypes: readonly string[]) {
 		super(id, extensions, mimeTypes);
 	}
 
@@ -79,11 +63,7 @@ export class VideoFormat extends MediaFormat {
 		['video/mp4', 'video/x-m4v', 'video/m4v'],
 	);
 	static readonly Webm = new VideoFormat('webm', ['webm'], ['video/webm']);
-	static readonly Mov = new VideoFormat(
-		'mov',
-		['mov', 'qt'],
-		['video/quicktime'],
-	);
+	static readonly Mov = new VideoFormat('mov', ['mov', 'qt'], ['video/quicktime']);
 	static readonly Mkv = new VideoFormat(
 		'mkv',
 		['mkv'],
@@ -96,11 +76,7 @@ export class VideoFormat extends MediaFormat {
 	);
 	static readonly Ogv = new VideoFormat('ogv', ['ogv'], ['video/ogg']);
 	static readonly Wmv = new VideoFormat('wmv', ['wmv'], ['video/x-ms-wmv']);
-	static readonly Mpeg = new VideoFormat(
-		'mpeg',
-		['mpg', 'mpeg'],
-		['video/mpeg', 'video/mpg'],
-	);
+	static readonly Mpeg = new VideoFormat('mpeg', ['mpg', 'mpeg'], ['video/mpeg', 'video/mpg']);
 }
 
 const imageFormats = [

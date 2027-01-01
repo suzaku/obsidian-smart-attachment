@@ -1,0 +1,15 @@
+#!/bin/sh
+# Lint and format staged files. Skip once with git commit --no-verify.
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+biome="$root/node_modules/.bin/biome"
+if [ ! -x "$biome" ]; then
+	echo "pre-commit: biome is not installed. Run npm install." >&2
+	exit 1
+fi
+
+echo "pre-commit: biome check --staged"
+"$biome" check --staged --files-ignore-unknown=true --no-errors-on-unmatched

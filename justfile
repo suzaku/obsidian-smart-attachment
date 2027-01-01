@@ -2,6 +2,14 @@
 default:
     @just --list
 
+# Install the git pre-commit hook that runs Biome on staged files.
+precommit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git config core.hooksPath .githooks
+    chmod +x .githooks/pre-commit
+    echo "pre-commit hook installed (core.hooksPath=.githooks)"
+
 # Symlink this repo to <vault>/.obsidian/plugins/smart-attachment and enable it.
 # The directory itself must be the symlink so hot-reload can watch main.js.
 link vault:

@@ -1,4 +1,4 @@
-import { Plugin, TAbstractFile, TFile } from 'obsidian';
+import { Plugin, type TAbstractFile, TFile } from 'obsidian';
 import { dismissCompressPrompts, promptToCompressImage } from './compress-prompt';
 import { imageFormatForExtension } from './media-file';
 

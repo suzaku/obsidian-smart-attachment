@@ -1,4 +1,4 @@
-import { App, ButtonComponent, Modal, Notice, TFile, normalizePath } from 'obsidian';
+import { type App, ButtonComponent, Modal, Notice, normalizePath, TFile } from 'obsidian';
 import { ImageLightbox } from './image-lightbox';
 import { imageFormatForExtension } from './media-file';
 
@@ -75,11 +75,9 @@ export function promptToCompressImage(app: App, file: TFile, size: number): void
 			.onClick(() => {
 				finish(true);
 			});
-		new ButtonComponent(actions)
-			.setButtonText('Cancel')
-			.onClick(() => {
-				finish(false);
-			});
+		new ButtonComponent(actions).setButtonText('Cancel').onClick(() => {
+			finish(false);
+		});
 	});
 
 	notice = new Notice(fragment, PROMPT_DURATION_MS);
@@ -135,7 +133,10 @@ class CompressResultModal extends Modal {
 		const pending = contentEl.createDiv({ cls: 'smart-attachment-compress-pending' });
 		pending.setAttribute('role', 'status');
 		pending.setAttribute('aria-live', 'polite');
-		pending.createDiv({ cls: 'smart-attachment-compress-spinner', attr: { 'aria-hidden': 'true' } });
+		pending.createDiv({
+			cls: 'smart-attachment-compress-spinner',
+			attr: { 'aria-hidden': 'true' },
+		});
 		pending.createDiv({
 			cls: 'smart-attachment-compress-pending-name',
 			text: file.name,
@@ -226,16 +227,12 @@ class CompressResultModal extends Modal {
 		const actions = contentEl.createDiv({
 			cls: 'smart-attachment-compress-result-actions modal-button-container',
 		});
-		this.cancelButton = new ButtonComponent(actions)
-			.setButtonText('Cancel')
-			.onClick(() => {
-				this.close();
-			});
-		this.replaceButton = new ButtonComponent(actions)
-			.setButtonText('Replace')
-			.onClick(() => {
-				void this.accept();
-			});
+		this.cancelButton = new ButtonComponent(actions).setButtonText('Cancel').onClick(() => {
+			this.close();
+		});
+		this.replaceButton = new ButtonComponent(actions).setButtonText('Replace').onClick(() => {
+			void this.accept();
+		});
 		if (!savings.larger) {
 			this.replaceButton.setCta();
 		}
@@ -286,11 +283,9 @@ class CompressResultModal extends Modal {
 		const actions = this.contentEl.createDiv({
 			cls: 'smart-attachment-compress-result-actions modal-button-container',
 		});
-		this.cancelButton = new ButtonComponent(actions)
-			.setButtonText(label)
-			.onClick(() => {
-				this.close();
-			});
+		this.cancelButton = new ButtonComponent(actions).setButtonText(label).onClick(() => {
+			this.close();
+		});
 	}
 
 	private resetContent(): void {
@@ -459,13 +454,17 @@ async function encodeImage(image: HTMLImageElement): Promise<ArrayBuffer> {
 function canvasToWebp(canvas: HTMLCanvasElement): Promise<Blob> {
 	return new Promise((resolve, reject) => {
 		try {
-			canvas.toBlob((blob) => {
-				if (!blob || !isWebpBlob(blob)) {
-					reject(new Error('WebP encoding is not supported'));
-					return;
-				}
-				resolve(blob);
-			}, WEBP_MIME, WEBP_QUALITY);
+			canvas.toBlob(
+				(blob) => {
+					if (!blob || !isWebpBlob(blob)) {
+						reject(new Error('WebP encoding is not supported'));
+						return;
+					}
+					resolve(blob);
+				},
+				WEBP_MIME,
+				WEBP_QUALITY,
+			);
 		} catch (error) {
 			reject(error instanceof Error ? error : new Error('WebP encoding failed'));
 		}
@@ -502,7 +501,9 @@ async function replaceWithWebp(app: App, file: TFile, compressed: ArrayBuffer): 
 		try {
 			await app.vault.modifyBinary(current, rollback);
 		} catch {
-			throw new Error(`Could not rename ${current.name}, and the original could not be restored`);
+			throw new Error(
+				`Could not rename ${current.name}, and the original could not be restored`,
+			);
 		}
 		throw error instanceof Error ? error : new Error(`Could not rename ${current.name}`);
 	}
@@ -558,9 +559,9 @@ function compressionNote(file: TFile, original: ArrayBuffer): string | null {
 		return 'The vector image will be rasterized.';
 	}
 	if (
-		extension === 'gif'
-		|| (extension === 'png' && isAnimatedPng(original))
-		|| (extension === 'webp' && isAnimatedWebp(original))
+		extension === 'gif' ||
+		(extension === 'png' && isAnimatedPng(original)) ||
+		(extension === 'webp' && isAnimatedWebp(original))
 	) {
 		return 'Only the first frame is kept.';
 	}
@@ -669,7 +670,9 @@ function describeImage(file: TFile, size: number): string {
 }
 
 function formatLabel(file: TFile): string {
-	return imageFormatForExtension(file.extension)?.id.toUpperCase() ?? file.extension.toUpperCase();
+	return (
+		imageFormatForExtension(file.extension)?.id.toUpperCase() ?? file.extension.toUpperCase()
+	);
 }
 
 function webpQualityLabel(): string {

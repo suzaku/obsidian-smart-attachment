@@ -1,4 +1,4 @@
-import { Modal, type App } from 'obsidian';
+import { type App, Modal } from 'obsidian';
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 10;
@@ -162,25 +162,33 @@ export class ImageLightbox extends Modal {
 				}
 				image.style.transition = `transform ${OPEN_MS}ms ${OPEN_EASING}`;
 				image.style.transform = 'translate(0px, 0px) scale(1)';
-				image.addEventListener('transitionend', () => {
-					if (!this.opening) {
-						return;
-					}
-					this.opening = false;
-					image.style.transition = '';
-					if (this.zoom === MIN_ZOOM && this.panX === 0 && this.panY === 0) {
-						image.style.transform = '';
-					}
-				}, { once: true });
+				image.addEventListener(
+					'transitionend',
+					() => {
+						if (!this.opening) {
+							return;
+						}
+						this.opening = false;
+						image.style.transition = '';
+						if (this.zoom === MIN_ZOOM && this.panX === 0 && this.panY === 0) {
+							image.style.transform = '';
+						}
+					},
+					{ once: true },
+				);
 			});
 		};
 
 		if (image.complete && image.naturalWidth > 0) {
 			win.requestAnimationFrame(start);
 		} else {
-			image.addEventListener('load', () => {
-				win.requestAnimationFrame(start);
-			}, { once: true });
+			image.addEventListener(
+				'load',
+				() => {
+					win.requestAnimationFrame(start);
+				},
+				{ once: true },
+			);
 		}
 	}
 
