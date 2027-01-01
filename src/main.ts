@@ -2,6 +2,8 @@ import { Plugin, type TAbstractFile, TFile } from 'obsidian';
 import { dismissCompressPrompts, promptToCompressImage } from './compress-prompt';
 import { imageFormatForExtension } from './media-file';
 
+const ONE_MB = 1024 * 1024;
+
 export default class SmartAttachmentPlugin extends Plugin {
 	private unloaded = false;
 
@@ -30,7 +32,7 @@ export default class SmartAttachmentPlugin extends Plugin {
 		}
 		const path = created.path;
 		const size = await this.fileSize(created);
-		if (this.unloaded) {
+		if (this.unloaded || size < ONE_MB) {
 			return;
 		}
 		const file = this.app.vault.getAbstractFileByPath(path);
