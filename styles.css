@@ -1,3 +1,48 @@
+/* Centered on the editor. Obsidian notices stay pinned to the top-right corner. */
+.smart-attachment-compress-offer {
+	position: fixed;
+	z-index: var(--layer-notice);
+	margin: 0;
+	transform: translate(-50%, calc(-50% + var(--smart-attachment-prompt-shift, 0px)));
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	box-sizing: border-box;
+	max-width: min(
+		var(--notice-max-width),
+		calc(100vw - 2rem - var(--safe-area-inset-left) - var(--safe-area-inset-right))
+	);
+	max-height: min(70vh, 32rem);
+	overflow: auto;
+	padding: var(--notice-padding);
+	border: var(--notice-border);
+	border-radius: var(--notice-radius);
+	background-color: var(--notice-background);
+	color: var(--notice-color);
+	font-size: var(--notice-font-size);
+	font-weight: var(--notice-font-weight);
+	line-height: var(--notice-line-height);
+	box-shadow: var(--shadow-s);
+	pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.smart-attachment-compress-offer {
+		animation: smart-attachment-compress-offer-in 140ms ease-out;
+	}
+}
+
+@keyframes smart-attachment-compress-offer-in {
+	from {
+		opacity: 0;
+		transform: translate(-50%, calc(-50% + var(--smart-attachment-prompt-shift, 0px) + 6px));
+	}
+	to {
+		opacity: 1;
+		transform: translate(-50%, calc(-50% + var(--smart-attachment-prompt-shift, 0px)));
+	}
+}
+
 .smart-attachment-compress-prompt {
 	display: flex;
 	flex-direction: column;

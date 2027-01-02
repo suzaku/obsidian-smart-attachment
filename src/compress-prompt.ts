@@ -1,4 +1,4 @@
-import { type App, ButtonComponent, Notice, type TFile } from 'obsidian';
+import { type App, ButtonComponent, MarkdownView, type TFile } from 'obsidian';
 import { describeImage, formatBytes } from './compress-format';
 import { type CompressInput, dismissCompressModals, openCompressModal } from './compress-modal';
 import type { SmartAttachmentSettings } from './settings';
@@ -7,8 +7,10 @@ import type { SmartAttachmentSettings } from './settings';
 const PROMPT_DURATION_MS = 15_000;
 /** A list takes longer to read than a single file, and ignoring it still does nothing. */
 const BATCH_PROMPT_DURATION_MS = 30_000;
+/** Gap between two offers that share an editor, so a second paste does not cover the first. */
+const OFFER_STACK_GAP_PX = 8;
 
-const openPrompts = new Set<Notice>();
+const openPrompts = new Set<OpenOffer>();
 let session = 0;
 
 export interface AttachmentPromptEntry {
@@ -20,14 +22,14 @@ export interface AttachmentPromptEntry {
 
 export function dismissCompressPrompts(): void {
 	session += 1;
-	for (const notice of openPrompts) {
-		notice.hide();
+	for (const offer of [...openPrompts]) {
+		offer.hide();
 	}
 	openPrompts.clear();
 	dismissCompressModals();
 }
 
-/** One notice for the whole paste or drop, listing images at least the size threshold. */
+/** One offer for the whole paste or drop, listing images at least the size threshold. */
 export function promptForAttachments(
 	app: App,
 	entries: readonly AttachmentPromptEntry[],
@@ -84,7 +86,7 @@ function promptToCompressImage(
 			prompt.finish(false);
 		});
 	});
-	prompt.show(fragment, PROMPT_DURATION_MS);
+	prompt.show(app, fragment, PROMPT_DURATION_MS);
 }
 
 function promptToCompressSelection(
@@ -130,7 +132,7 @@ function promptToCompressSelection(
 
 	const fragment = createFragment((root) => {
 		const notice = root.createDiv({ cls: 'smart-attachment-compress-prompt' });
-		// A notice hides itself on click. Keep checkbox clicks from dismissing the list.
+		// A click on the offer dismisses it. Keep checkbox clicks from dismissing the list.
 		notice.addEventListener('click', (evt) => {
 			evt.stopPropagation();
 		});
@@ -185,7 +187,7 @@ function promptToCompressSelection(
 			finish(false);
 		});
 	});
-	prompt.show(fragment, BATCH_PROMPT_DURATION_MS);
+	prompt.show(app, fragment, BATCH_PROMPT_DURATION_MS);
 }
 
 function chosenFiles(
@@ -210,13 +212,19 @@ function selectionSummary(count: number, minBytes: number): string {
 
 interface PromptHandle {
 	finish(compress: boolean): boolean;
-	show(fragment: DocumentFragment, durationMs: number): void;
+	show(app: App, fragment: DocumentFragment, durationMs: number): void;
 	isCurrent(): boolean;
+}
+
+interface OpenOffer {
+	readonly element: HTMLElement;
+	readonly anchor: Element;
+	hide(): void;
 }
 
 function beginPrompt(): PromptHandle {
 	const promptSession = session;
-	let notice: Notice | null = null;
+	let offer: OpenOffer | null = null;
 	let settled = false;
 	return {
 		isCurrent: () => isCurrentSession(promptSession),
@@ -225,21 +233,182 @@ function beginPrompt(): PromptHandle {
 				return false;
 			}
 			settled = true;
-			if (notice) {
-				openPrompts.delete(notice);
-				notice.hide();
-			}
+			offer?.hide();
+			offer = null;
 			return compress;
 		},
-		show(fragment, durationMs) {
-			const shown = new Notice(fragment, durationMs);
-			notice = shown;
-			openPrompts.add(shown);
-			window.setTimeout(() => {
-				openPrompts.delete(shown);
-			}, durationMs);
+		show(app, fragment, durationMs) {
+			offer = showCenteredOffer(app, fragment, durationMs);
 		},
 	};
+}
+
+/**
+ * Obsidian's Notice is pinned to the top-right and clipped by that container.
+ * The offer is shown over the editor instead, near where the paste or drop landed.
+ */
+function showCenteredOffer(app: App, fragment: DocumentFragment, durationMs: number): OpenOffer {
+	const anchor = promptAnchor(app);
+	const doc = anchor.ownerDocument;
+	const win = doc.defaultView ?? window;
+	const element = doc.createElement('div');
+	element.className = 'smart-attachment-compress-offer';
+	element.append(fragment);
+
+	let hidden = false;
+	let timer = 0;
+	const onResize = () => {
+		layoutOpenPrompts();
+	};
+	const observer = new win.ResizeObserver(onResize);
+	const offer: OpenOffer = {
+		element,
+		anchor,
+		hide() {
+			if (hidden) {
+				return;
+			}
+			hidden = true;
+			win.clearTimeout(timer);
+			observer.disconnect();
+			win.removeEventListener('resize', onResize);
+			win.removeEventListener('pagehide', offer.hide);
+			openPrompts.delete(offer);
+			element.remove();
+			layoutOpenPrompts();
+		},
+	};
+
+	const arm = (delayMs: number) => {
+		win.clearTimeout(timer);
+		timer = win.setTimeout(offer.hide, delayMs);
+	};
+	// A drop often leaves the pointer where the card appears. Pausing while hovered
+	// keeps the buttons reachable; leaving restarts the full read time.
+	element.addEventListener('mouseenter', () => {
+		win.clearTimeout(timer);
+	});
+	element.addEventListener('mouseleave', () => {
+		if (!hidden) {
+			arm(durationMs);
+		}
+	});
+	element.addEventListener('click', () => {
+		offer.hide();
+	});
+
+	if (anchor.isConnected) {
+		observer.observe(anchor);
+	}
+	win.addEventListener('resize', onResize);
+	win.addEventListener('pagehide', offer.hide);
+
+	doc.body.append(element);
+	openPrompts.add(offer);
+	layoutOpenPrompts();
+	arm(durationMs);
+	return offer;
+}
+
+function layoutOpenPrompts(): void {
+	const groups = new Map<Element, OpenOffer[]>();
+	for (const offer of openPrompts) {
+		const anchor = offer.anchor.isConnected ? offer.anchor : offer.element.ownerDocument.body;
+		const group = groups.get(anchor);
+		if (group) {
+			group.push(offer);
+		} else {
+			groups.set(anchor, [offer]);
+		}
+	}
+	for (const [anchor, offers] of groups) {
+		const heights = offers.map((offer) => offer.element.offsetHeight);
+		const total =
+			heights.reduce((sum, height) => sum + height, 0) +
+			OFFER_STACK_GAP_PX * Math.max(0, offers.length - 1);
+		let top = -total / 2;
+		for (let index = 0; index < offers.length; index++) {
+			const offer = offers[index];
+			const height = heights[index] ?? 0;
+			if (!offer) {
+				continue;
+			}
+			offer.element.style.setProperty(
+				'--smart-attachment-prompt-shift',
+				`${top + height / 2}px`,
+			);
+			placeOffer(offer.element, anchor);
+			top += height + OFFER_STACK_GAP_PX;
+		}
+	}
+}
+
+function placeOffer(element: HTMLElement, anchor: Element): void {
+	const win = element.ownerDocument.defaultView ?? window;
+	const center = anchorCenter(anchor);
+	let x = center?.x ?? win.innerWidth / 2;
+	let y = center?.y ?? win.innerHeight / 2;
+	// Keep a tall batch, or an offer on a split at the window edge, fully on screen.
+	const margin = 12;
+	x = clamp(
+		x,
+		margin + element.offsetWidth / 2,
+		win.innerWidth - margin - element.offsetWidth / 2,
+	);
+	y = clamp(
+		y,
+		margin + element.offsetHeight / 2,
+		win.innerHeight - margin - element.offsetHeight / 2,
+	);
+	element.style.left = `${x}px`;
+	element.style.top = `${y}px`;
+}
+
+function anchorCenter(anchor: Element): { x: number; y: number } | null {
+	const doc = anchor.ownerDocument;
+	if (!anchor.isConnected || anchor === doc.body || anchor === doc.documentElement) {
+		return null;
+	}
+	const rect = anchor.getBoundingClientRect();
+	if (rect.width <= 0 || rect.height <= 0) {
+		return null;
+	}
+	return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+function clamp(value: number, min: number, max: number): number {
+	if (min > max) {
+		return (min + max) / 2;
+	}
+	return Math.min(max, Math.max(min, value));
+}
+
+/** Visible editor the paste or drop landed in, or the workspace if that leaf is gone. */
+function promptAnchor(app: App): Element {
+	const focused = editorSurface(activeDocument.activeElement);
+	if (focused) {
+		return focused;
+	}
+	const view = app.workspace.getActiveViewOfType(MarkdownView);
+	const fromView = editorSurface(view?.containerEl ?? null);
+	if (fromView) {
+		return fromView;
+	}
+	if (view?.containerEl.isConnected) {
+		return view.containerEl;
+	}
+	return app.workspace.containerEl;
+}
+
+function editorSurface(node: Element | null): Element | null {
+	if (!node) {
+		return null;
+	}
+	const editor = node.closest('.cm-editor') ?? node.querySelector('.cm-editor');
+	if (!editor?.isConnected) {
+		return null;
+	}
+	return editor;
 }
 
 function isCurrentSession(promptSession: number): boolean {
