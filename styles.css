@@ -64,6 +64,11 @@
 	margin: 0;
 }
 
+/* Obsidian draws its own value to the left of the range. The percent stays on the right. */
+.smart-attachment-compress-quality-control .slider-value {
+	display: none;
+}
+
 .smart-attachment-compress-quality-value {
 	min-width: 3.2em;
 	font-variant-numeric: tabular-nums;
