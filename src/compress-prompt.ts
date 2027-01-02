@@ -89,6 +89,164 @@ export function promptToCompressImage(app: App, file: TFile, size: number): void
 	}, PROMPT_DURATION_MS);
 }
 
+export interface AttachmentPromptEntry {
+	readonly name: string;
+	readonly file: TFile | null;
+	readonly size: number;
+	readonly image: boolean;
+}
+
+const COMPRESS_MIN_BYTES = 1024 * 1024;
+/** A list takes longer to read than a single file, and ignoring it still does nothing. */
+const BATCH_PROMPT_DURATION_MS = 30_000;
+
+/** One notice for the whole paste or drop, listing only files over 1 MB. */
+export function promptForAttachments(app: App, entries: readonly AttachmentPromptEntry[]): void {
+	const compressible = entries.filter(canCompress);
+	if (compressible.length === 0) {
+		return;
+	}
+	if (compressible.length === 1) {
+		const only = compressible[0];
+		if (only?.file) {
+			promptToCompressImage(app, only.file, only.size);
+		}
+		return;
+	}
+	promptToCompressSelection(app, compressible);
+}
+
+function canCompress(entry: AttachmentPromptEntry): boolean {
+	return entry.image && entry.file !== null && entry.size >= COMPRESS_MIN_BYTES;
+}
+
+function promptToCompressSelection(app: App, entries: readonly AttachmentPromptEntry[]): void {
+	const promptSession = session;
+	const selected = new Set<TFile>();
+	for (const entry of entries) {
+		if (canCompress(entry) && entry.file) {
+			selected.add(entry.file);
+		}
+	}
+	const compressibleCount = selected.size;
+	let notice: Notice | null = null;
+	let settled = false;
+	let compressButton: ButtonComponent | null = null;
+
+	const finish = (compress: boolean) => {
+		if (settled || !isCurrentSession(promptSession)) {
+			return;
+		}
+		settled = true;
+		if (notice) {
+			openPrompts.delete(notice);
+			notice.hide();
+		}
+		if (!compress) {
+			return;
+		}
+		const chosen = entries.flatMap((entry) => {
+			if (!entry.file || !selected.has(entry.file)) {
+				return [];
+			}
+			return [{ file: entry.file, size: entry.size }];
+		});
+		const first = chosen[0];
+		if (!first) {
+			return;
+		}
+		if (chosen.length === 1) {
+			new CompressResultModal(app, first.file, first.size, promptSession).open();
+			return;
+		}
+		new CompressBatchModal(app, chosen, promptSession).open();
+	};
+
+	const updateButton = () => {
+		if (!compressButton) {
+			return;
+		}
+		const count = selected.size;
+		compressButton.setDisabled(count === 0);
+		if (count === compressibleCount && count > 1) {
+			compressButton.setButtonText('Compress all');
+			return;
+		}
+		compressButton.setButtonText(count > 1 ? `Compress ${count}` : 'Compress');
+	};
+
+	const fragment = createFragment((root) => {
+		const prompt = root.createDiv({ cls: 'smart-attachment-compress-prompt' });
+		// A notice hides itself on click. Keep checkbox clicks from dismissing the list.
+		prompt.addEventListener('click', (evt) => {
+			evt.stopPropagation();
+		});
+		prompt.createDiv({
+			cls: 'smart-attachment-compress-prompt-name',
+			text: selectionSummary(entries.length),
+		});
+
+		const list = prompt.createEl('ul', { cls: 'smart-attachment-compress-prompt-list' });
+		for (const entry of entries) {
+			const file = entry.file;
+			if (!file) {
+				continue;
+			}
+			const row = list.createEl('li', { cls: 'smart-attachment-compress-prompt-row' });
+			const choice = row.createEl('label', {
+				cls: 'smart-attachment-compress-prompt-choice',
+			});
+			const checkbox = choice.createEl('input', { attr: { type: 'checkbox' } });
+			if (checkbox instanceof HTMLInputElement) {
+				checkbox.checked = true;
+				checkbox.addEventListener('change', () => {
+					if (checkbox.checked) {
+						selected.add(file);
+					} else {
+						selected.delete(file);
+					}
+					updateButton();
+				});
+			}
+			const text = choice.createDiv();
+			text.createDiv({
+				cls: 'smart-attachment-compress-prompt-name',
+				text: file.name,
+				title: file.path,
+			});
+			text.createDiv({
+				cls: 'smart-attachment-compress-prompt-meta',
+				text: describeImage(file, entry.size),
+			});
+		}
+
+		prompt.createDiv({ text: 'Compress selected images?' });
+		const actions = prompt.createDiv({ cls: 'smart-attachment-compress-prompt-actions' });
+		compressButton = new ButtonComponent(actions)
+			.setButtonText(compressibleCount > 1 ? 'Compress all' : 'Compress')
+			.setCta()
+			.onClick(() => {
+				finish(true);
+			});
+		new ButtonComponent(actions).setButtonText('Cancel').onClick(() => {
+			finish(false);
+		});
+	});
+
+	notice = new Notice(fragment, BATCH_PROMPT_DURATION_MS);
+	openPrompts.add(notice);
+	window.setTimeout(() => {
+		if (notice) {
+			openPrompts.delete(notice);
+		}
+	}, BATCH_PROMPT_DURATION_MS);
+}
+
+function selectionSummary(count: number): string {
+	const noun = count === 1 ? 'file' : 'files';
+	return `${count} ${noun} larger than ${formatBytes(COMPRESS_MIN_BYTES)}`;
+}
+
 class CompressResultModal extends Modal {
 	private offer: CompressionOffer | null = null;
 	private previewUrl: string | null = null;
@@ -239,26 +397,11 @@ class CompressResultModal extends Modal {
 	}
 
 	private renderComparison(parent: HTMLElement, offer: CompressionOffer): void {
-		const table = parent.createEl('table', { cls: 'smart-attachment-compress-compare' });
-		appendCompareHeader(table);
-		const body = table.createEl('tbody');
-		const originalLabel = formatLabel(offer.file);
-		const savings = savingsPercent(offer.originalSize, offer.compressed.byteLength);
-		appendCompareRow(
-			body,
-			originalLabel ? `Original · ${originalLabel}` : 'Original',
-			formatBytes(offer.originalSize),
-			'—',
-			'—',
-			false,
-		);
-		appendCompareRow(
-			body,
-			'WebP',
-			formatBytes(offer.compressed.byteLength),
-			webpQualityLabel(),
-			savings.text,
-			savings.larger,
+		appendCompressionComparison(
+			parent,
+			offer.file,
+			offer.originalSize,
+			offer.compressed.byteLength,
 		);
 	}
 
@@ -384,6 +527,403 @@ class CompressResultModal extends Modal {
 			this.previewButton.disabled = busy;
 		}
 	}
+}
+
+interface BatchInput {
+	file: TFile;
+	size: number;
+}
+
+interface BatchOffer {
+	file: TFile;
+	originalSize: number;
+	compressed: ArrayBuffer | null;
+	note: string | null;
+	error: string | null;
+	previewUrl: string | null;
+	selected: boolean;
+}
+
+class CompressBatchModal extends Modal {
+	private offers: BatchOffer[] = [];
+	private progressName: HTMLElement | null = null;
+	private progressStatus: HTMLElement | null = null;
+	private summaryEl: HTMLElement | null = null;
+	private replaceButton: ButtonComponent | null = null;
+	private cancelButton: ButtonComponent | null = null;
+	private lightbox: ImageLightbox | null = null;
+	private replacing = false;
+	private closed = false;
+
+	constructor(
+		app: App,
+		private readonly files: readonly BatchInput[],
+		private readonly promptSession: number,
+	) {
+		super(app);
+		openModals.add(this);
+	}
+
+	onOpen(): void {
+		this.contentEl.addClass('smart-attachment-compress-result');
+		this.modalEl.addClass('smart-attachment-compress-modal');
+		this.renderPending();
+		const win = this.containerEl.ownerDocument.defaultView ?? window;
+		win.requestAnimationFrame(() => {
+			win.requestAnimationFrame(() => {
+				if (!this.closed) {
+					void this.run();
+				}
+			});
+		});
+	}
+
+	onClose(): void {
+		super.onClose();
+		this.closed = true;
+		openModals.delete(this);
+		this.lightbox?.close();
+		this.lightbox = null;
+		this.revokePreviews();
+		this.contentEl.empty();
+	}
+
+	private renderPending(): void {
+		this.resetContent();
+		this.setTitle('Compressing');
+		this.modalEl.setAttribute('aria-busy', 'true');
+		const pending = this.contentEl.createDiv({ cls: 'smart-attachment-compress-pending' });
+		pending.setAttribute('role', 'status');
+		pending.setAttribute('aria-live', 'polite');
+		pending.createDiv({
+			cls: 'smart-attachment-compress-spinner',
+			attr: { 'aria-hidden': 'true' },
+		});
+		this.progressName = pending.createDiv({ cls: 'smart-attachment-compress-pending-name' });
+		this.progressStatus = pending.createDiv({
+			cls: 'smart-attachment-compress-pending-status',
+			text: `Encoding WebP at ${webpQualityLabel()}`,
+		});
+		this.renderClose('Cancel');
+	}
+
+	private async run(): Promise<void> {
+		const offers: BatchOffer[] = [];
+		for (let index = 0; index < this.files.length; index++) {
+			if (this.closed || !isCurrentSession(this.promptSession)) {
+				this.revokeOffers(offers);
+				return;
+			}
+			const item = this.files[index];
+			if (!item) {
+				continue;
+			}
+			this.setProgress(index + 1, item.file.name);
+			await this.paint();
+			if (this.closed || !isCurrentSession(this.promptSession)) {
+				this.revokeOffers(offers);
+				return;
+			}
+			offers.push(await compressOffer(this.app, item));
+		}
+		if (this.closed || !isCurrentSession(this.promptSession)) {
+			this.revokeOffers(offers);
+			return;
+		}
+		this.offers = offers;
+		this.renderResults();
+	}
+
+	private setProgress(index: number, name: string): void {
+		if (this.progressName) {
+			this.progressName.textContent = name;
+			this.progressName.title = name;
+		}
+		if (this.progressStatus) {
+			this.progressStatus.textContent = `Encoding WebP at ${webpQualityLabel()} · ${index} of ${this.files.length}`;
+		}
+	}
+
+	private renderResults(): void {
+		this.resetContent();
+		this.setTitle('Compressed WebP');
+		this.modalEl.setAttribute('aria-busy', 'false');
+		const list = this.contentEl.createEl('ul', { cls: 'smart-attachment-compress-batch-list' });
+		for (const offer of this.offers) {
+			this.renderOffer(list, offer);
+		}
+		this.summaryEl = this.contentEl.createDiv({
+			cls: 'smart-attachment-compress-result-meta smart-attachment-compress-batch-summary',
+		});
+		this.updateSummary();
+
+		const actions = this.contentEl.createDiv({
+			cls: 'smart-attachment-compress-result-actions modal-button-container',
+		});
+		this.cancelButton = new ButtonComponent(actions).setButtonText('Cancel').onClick(() => {
+			this.close();
+		});
+		this.replaceButton = new ButtonComponent(actions).setButtonText('Replace').onClick(() => {
+			void this.accept();
+		});
+		this.updateActions();
+	}
+
+	private renderOffer(list: HTMLElement, offer: BatchOffer): void {
+		const failed = offer.error !== null || !offer.compressed || !offer.previewUrl;
+		const row = list.createEl('li', {
+			cls: failed
+				? 'smart-attachment-compress-batch-row is-failed'
+				: 'smart-attachment-compress-batch-row',
+		});
+		if (failed || !offer.previewUrl || !offer.compressed) {
+			row.createDiv({
+				cls: 'smart-attachment-compress-pending-name',
+				text: offer.file.name,
+				title: offer.file.path,
+			});
+			row.createDiv({
+				cls: 'smart-attachment-compress-result-note',
+				text: offer.error ?? 'Could not compress this image',
+			});
+			return;
+		}
+
+		const checkbox = row.createEl('input', { attr: { type: 'checkbox' } });
+		if (checkbox instanceof HTMLInputElement) {
+			checkbox.checked = offer.selected;
+			checkbox.addEventListener('change', () => {
+				offer.selected = checkbox.checked;
+				this.updateSummary();
+				this.updateActions();
+			});
+		}
+		const body = row.createDiv({ cls: 'smart-attachment-compress-batch-body' });
+		const previewUrl = offer.previewUrl;
+		const head = body.createDiv({ cls: 'smart-attachment-compress-batch-head' });
+		const preview = head.createEl('button', {
+			cls: 'smart-attachment-compress-batch-thumb',
+			attr: { type: 'button', 'aria-label': `Inspect ${offer.file.name}` },
+		});
+		const image = preview.createEl('img', {
+			attr: { src: previewUrl, alt: '', draggable: 'false' },
+		});
+		preview.addEventListener('click', () => {
+			this.openPreview(previewUrl, image, offer.file.name);
+		});
+		head.createDiv({
+			cls: 'smart-attachment-compress-pending-name',
+			text: offer.file.name,
+			title: offer.file.path,
+		});
+		appendCompressionComparison(
+			body,
+			offer.file,
+			offer.originalSize,
+			offer.compressed.byteLength,
+			'smart-attachment-compress-batch-compare',
+		);
+		if (offer.note) {
+			body.createDiv({
+				cls: 'smart-attachment-compress-result-note smart-attachment-compress-batch-note',
+				text: offer.note,
+			});
+		}
+	}
+
+	private updateSummary(): void {
+		if (!this.summaryEl) {
+			return;
+		}
+		const chosen = this.offers.filter((offer) => offer.selected && offer.compressed);
+		if (chosen.length === 0) {
+			this.summaryEl.textContent = 'Nothing selected';
+			return;
+		}
+		const saved = chosen.reduce(
+			(sum, offer) => sum + offer.originalSize - (offer.compressed?.byteLength ?? 0),
+			0,
+		);
+		const noun = chosen.length === 1 ? 'image' : 'images';
+		const change =
+			saved > 0
+				? `Saves ${formatBytes(saved)}`
+				: saved < 0
+					? `${formatBytes(-saved)} larger`
+					: 'No size change';
+		this.summaryEl.textContent = `${chosen.length} ${noun} · ${change}`;
+	}
+
+	private updateActions(): void {
+		const count = this.offers.filter((offer) => offer.selected && offer.compressed).length;
+		const replaceable = this.offers.filter((offer) => offer.compressed && !offer.error).length;
+		const label =
+			count > 1 && count === replaceable
+				? 'Replace all'
+				: count > 1
+					? `Replace ${count}`
+					: 'Replace';
+		this.replaceButton?.setButtonText(this.replacing ? 'Replacing…' : label);
+		this.replaceButton?.setDisabled(this.replacing || count === 0);
+		this.cancelButton?.setDisabled(this.replacing);
+		if (!this.replacing && this.offers.some((offer) => offer.selected && offerSaves(offer))) {
+			this.replaceButton?.setCta();
+			return;
+		}
+		this.replaceButton?.removeCta();
+	}
+
+	private async accept(): Promise<void> {
+		const chosen = this.offers.filter((offer) => offer.selected && offer.compressed);
+		if (chosen.length === 0 || this.replacing || this.closed) {
+			return;
+		}
+		this.replacing = true;
+		this.contentEl.addClass('is-busy');
+		this.updateActions();
+		let saved = 0;
+		let replaced = 0;
+		const failed: string[] = [];
+		for (const offer of chosen) {
+			if (!offer.compressed || this.closed || !isCurrentSession(this.promptSession)) {
+				break;
+			}
+			try {
+				await replaceWithWebp(this.app, offer.file, offer.compressed);
+				replaced += 1;
+				saved += offer.originalSize - offer.compressed.byteLength;
+			} catch {
+				failed.push(offer.file.name);
+			}
+		}
+		if (!this.closed) {
+			this.close();
+		}
+		if (!isCurrentSession(this.promptSession)) {
+			return;
+		}
+		if (replaced === 0 && failed.length === 0) {
+			return;
+		}
+		new Notice(batchReplacedMessage(replaced, saved, failed));
+	}
+
+	private openPreview(url: string, sourceEl: HTMLElement, name: string): void {
+		if (this.closed || this.replacing || this.lightbox) {
+			return;
+		}
+		const lightbox = new ImageLightbox(this.app, {
+			src: url,
+			alt: `Compressed ${name}`,
+			title: name,
+			sourceEl,
+		});
+		this.lightbox = lightbox;
+		lightbox.setCloseCallback(() => {
+			if (this.lightbox === lightbox) {
+				this.lightbox = null;
+			}
+		});
+		lightbox.open();
+	}
+
+	private renderClose(label: string): void {
+		const actions = this.contentEl.createDiv({
+			cls: 'smart-attachment-compress-result-actions modal-button-container',
+		});
+		this.cancelButton = new ButtonComponent(actions).setButtonText(label).onClick(() => {
+			this.close();
+		});
+	}
+
+	private resetContent(): void {
+		this.replaceButton = null;
+		this.cancelButton = null;
+		this.summaryEl = null;
+		this.progressName = null;
+		this.progressStatus = null;
+		this.contentEl.empty();
+		this.contentEl.removeClass('is-busy');
+	}
+
+	private revokePreviews(): void {
+		this.revokeOffers(this.offers);
+	}
+
+	private revokeOffers(offers: readonly BatchOffer[]): void {
+		for (const offer of offers) {
+			if (offer.previewUrl) {
+				URL.revokeObjectURL(offer.previewUrl);
+				offer.previewUrl = null;
+			}
+		}
+	}
+
+	private paint(): Promise<void> {
+		const win = this.containerEl.ownerDocument.defaultView ?? window;
+		return new Promise((resolve) => {
+			win.requestAnimationFrame(() => {
+				win.requestAnimationFrame(() => {
+					resolve();
+				});
+			});
+		});
+	}
+}
+
+async function compressOffer(app: App, item: BatchInput): Promise<BatchOffer> {
+	try {
+		const current = app.vault.getAbstractFileByPath(item.file.path);
+		if (!(current instanceof TFile)) {
+			throw new Error('File no longer exists');
+		}
+		const original = await app.vault.readBinary(current);
+		const compressed = await encodeCanvasWebp(original, mimeTypeFor(current));
+		return {
+			file: current,
+			originalSize: original.byteLength,
+			compressed,
+			note: compressionNote(current, original),
+			error: null,
+			previewUrl: URL.createObjectURL(new Blob([compressed], { type: WEBP_MIME })),
+			selected: compressed.byteLength <= original.byteLength,
+		};
+	} catch (error) {
+		return {
+			file: item.file,
+			originalSize: item.size,
+			compressed: null,
+			note: null,
+			error: errorDetail(error),
+			previewUrl: null,
+			selected: false,
+		};
+	}
+}
+
+function offerSaves(offer: BatchOffer): boolean {
+	return offer.compressed !== null && offer.compressed.byteLength < offer.originalSize;
+}
+
+function batchReplacedMessage(count: number, saved: number, failed: readonly string[]): string {
+	if (count === 0) {
+		return failed.length === 1
+			? `Could not replace ${failed[0]}.`
+			: `Could not replace ${failed.length} images.`;
+	}
+	const noun = count === 1 ? 'image' : 'images';
+	let text = `Compressed ${count} ${noun}.`;
+	if (saved > 0) {
+		text += ` Saves ${formatBytes(saved)}.`;
+	} else if (saved < 0) {
+		text += ` ${formatBytes(-saved)} larger.`;
+	}
+	if (failed.length === 1) {
+		text += ` Could not replace ${failed[0]}.`;
+	} else if (failed.length > 1) {
+		text += ` Could not replace ${failed.length} images.`;
+	}
+	return text;
 }
 
 /**
@@ -677,6 +1217,38 @@ function formatLabel(file: TFile): string {
 
 function webpQualityLabel(): string {
 	return `${Math.round(WEBP_QUALITY * 100)}%`;
+}
+
+function appendCompressionComparison(
+	parent: HTMLElement,
+	file: TFile,
+	originalSize: number,
+	compressedSize: number,
+	cls?: string,
+): void {
+	const table = parent.createEl('table', {
+		cls: cls ? `smart-attachment-compress-compare ${cls}` : 'smart-attachment-compress-compare',
+	});
+	appendCompareHeader(table);
+	const body = table.createEl('tbody');
+	const originalLabel = formatLabel(file);
+	const savings = savingsPercent(originalSize, compressedSize);
+	appendCompareRow(
+		body,
+		originalLabel ? `Original · ${originalLabel}` : 'Original',
+		formatBytes(originalSize),
+		'—',
+		'—',
+		false,
+	);
+	appendCompareRow(
+		body,
+		'WebP',
+		formatBytes(compressedSize),
+		webpQualityLabel(),
+		savings.text,
+		savings.larger,
+	);
 }
 
 function appendCompareHeader(table: HTMLTableElement): void {

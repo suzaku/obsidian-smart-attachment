@@ -269,3 +269,123 @@ body.is-grabbing .smart-attachment-image-lightbox.is-zoomed .smart-attachment-im
 	gap: 0.5em;
 	margin-top: 0.15em;
 }
+
+.smart-attachment-compress-prompt-list,
+.smart-attachment-compress-batch-list {
+	display: flex;
+	flex-direction: column;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.smart-attachment-compress-prompt-list {
+	gap: 0.45em;
+	max-height: 14rem;
+	overflow: auto;
+}
+
+.smart-attachment-compress-batch-list {
+	gap: 0;
+}
+
+.smart-attachment-compress-prompt-choice {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: 0.45em;
+	align-items: start;
+	cursor: pointer;
+}
+
+.smart-attachment-compress-prompt-choice input {
+	margin: 0.2em 0 0;
+}
+
+.smart-attachment-compress-batch-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: 0.7em;
+	align-items: start;
+	padding: 0.95em 0 1.05em;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.smart-attachment-compress-batch-row:first-child {
+	padding-top: 0.15em;
+}
+
+.smart-attachment-compress-batch-row:last-child {
+	border-bottom: none;
+	padding-bottom: 0.2em;
+}
+
+.smart-attachment-compress-batch-row input {
+	margin: 1.05rem 0 0;
+}
+
+.smart-attachment-compress-batch-row.is-failed {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2em;
+}
+
+.smart-attachment-compress-batch-body {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4em;
+	min-width: 0;
+}
+
+.smart-attachment-compress-batch-head {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: 0.65em;
+	align-items: center;
+}
+
+.smart-attachment-compress-batch-body .smart-attachment-compress-compare {
+	margin-top: 0.05em;
+}
+
+.smart-attachment-compress-batch-body .smart-attachment-compress-compare tbody tr th,
+.smart-attachment-compress-batch-body .smart-attachment-compress-compare tbody tr td {
+	padding-top: 0.28em;
+	padding-bottom: 0.28em;
+}
+
+.smart-attachment-compress-batch-note {
+	margin-top: -0.15em;
+}
+
+.smart-attachment-compress-batch-summary {
+	margin-top: 0.85em;
+}
+
+.smart-attachment-compress-result-meta.is-larger {
+	color: var(--text-warning);
+}
+
+.smart-attachment-compress-batch-thumb {
+	all: unset;
+	cursor: zoom-in;
+	border-radius: var(--radius-s);
+}
+
+.smart-attachment-compress-batch-thumb:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+
+.smart-attachment-compress-batch-thumb img {
+	display: block;
+	width: 3.2rem;
+	height: 3.2rem;
+	object-fit: cover;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	background: var(--background-primary);
+}
+
+.smart-attachment-compress-result.is-busy .smart-attachment-compress-batch-list {
+	pointer-events: none;
+}

@@ -1,45 +1,85 @@
-import { Plugin, type TAbstractFile, TFile } from 'obsidian';
-import { dismissCompressPrompts, promptToCompressImage } from './compress-prompt';
+import { Plugin, TFile } from 'obsidian';
+import {
+	type AttachmentBatch,
+	AttachmentIngest,
+	type RecordedAttachment,
+} from './attachment-ingest';
+import {
+	type AttachmentPromptEntry,
+	dismissCompressPrompts,
+	promptForAttachments,
+} from './compress-prompt';
 import { imageFormatForExtension } from './media-file';
-
-const ONE_MB = 1024 * 1024;
 
 export default class SmartAttachmentPlugin extends Plugin {
 	private unloaded = false;
+	private ingest: AttachmentIngest | null = null;
 
-	async onload() {
-		// `create` also fires for every existing file while the layout is initializing.
-		this.app.workspace.onLayoutReady(() => {
-			if (this.unloaded) {
-				return;
-			}
-			this.registerEvent(
-				this.app.vault.on('create', (file) => {
-					void this.onFileCreated(file);
-				}),
-			);
+	onload(): void {
+		this.ingest = new AttachmentIngest(this.app, (batch) => {
+			void this.promptBatch(batch);
 		});
+		this.registerEvent(
+			this.app.workspace.on('editor-paste', (evt, _editor, info) => {
+				this.ingest?.observePaste(evt, info);
+			}),
+		);
+		this.registerEvent(
+			this.app.workspace.on('editor-drop', (evt, _editor, info) => {
+				this.ingest?.observeDrop(evt, info);
+			}),
+		);
+		// Fills an open paste or drop batch only. A bare `create` (sync, another plugin)
+		// has no batch, so it does not prompt.
+		this.registerEvent(
+			this.app.vault.on('create', (file) => {
+				this.ingest?.observeCreate(file);
+			}),
+		);
 	}
 
-	onunload() {
+	onunload(): void {
 		this.unloaded = true;
+		this.ingest?.unload();
+		this.ingest = null;
 		dismissCompressPrompts();
 	}
 
-	private async onFileCreated(created: TAbstractFile): Promise<void> {
-		if (!(created instanceof TFile) || !imageFormatForExtension(created.extension)) {
-			return;
+	private async promptBatch(batch: AttachmentBatch): Promise<void> {
+		const entries: AttachmentPromptEntry[] = [];
+		for (const attachment of batch.attachments) {
+			if (this.unloaded) {
+				return;
+			}
+			entries.push(await this.promptEntry(attachment));
 		}
-		const path = created.path;
-		const size = await this.fileSize(created);
-		if (this.unloaded || size < ONE_MB) {
-			return;
+		if (!this.unloaded) {
+			promptForAttachments(this.app, entries);
 		}
-		const file = this.app.vault.getAbstractFileByPath(path);
-		if (!(file instanceof TFile) || !imageFormatForExtension(file.extension)) {
-			return;
+	}
+
+	private async promptEntry(attachment: RecordedAttachment): Promise<AttachmentPromptEntry> {
+		const missing = {
+			name: attachment.name,
+			file: null,
+			size: attachment.size,
+			image: false,
+		};
+		if (attachment.directory || !attachment.created) {
+			return missing;
 		}
-		promptToCompressImage(this.app, file, size);
+		const created = this.app.vault.getAbstractFileByPath(attachment.created.path);
+		if (!(created instanceof TFile)) {
+			return missing;
+		}
+		const image = imageFormatForExtension(created.extension) !== null;
+		const measured = image ? await this.fileSize(created) : attachment.size;
+		const size = measured > 0 ? measured : attachment.size;
+		const file = this.app.vault.getAbstractFileByPath(created.path);
+		if (!(file instanceof TFile)) {
+			return { name: created.name, file: null, size, image };
+		}
+		return { name: file.name, file, size, image };
 	}
 
 	private async fileSize(file: TFile): Promise<number> {
