@@ -1,9 +1,6 @@
 import { type App, normalizePath, TFile } from 'obsidian';
 import { ImageFormat, imageFormatForExtension } from './media-file';
 
-/** 80% quality for canvas encoding. WebP and JPEG share it so the preview can compare them. */
-const ENCODE_QUALITY = 0.8;
-
 export type CompressFormatId = 'webp' | 'jpeg';
 
 export interface CompressFormat {
@@ -14,7 +11,6 @@ export interface CompressFormat {
 	readonly extension: string;
 	/** Extensions that already match this format and can be overwritten in place. */
 	readonly extensions: readonly string[];
-	readonly quality: number;
 }
 
 const WEBP_FORMAT: CompressFormat = {
@@ -23,7 +19,6 @@ const WEBP_FORMAT: CompressFormat = {
 	mimeType: 'image/webp',
 	extension: 'webp',
 	extensions: ImageFormat.Webp.extensions,
-	quality: ENCODE_QUALITY,
 };
 
 const JPEG_FORMAT: CompressFormat = {
@@ -32,8 +27,13 @@ const JPEG_FORMAT: CompressFormat = {
 	mimeType: 'image/jpeg',
 	extension: 'jpg',
 	extensions: ImageFormat.Jpeg.extensions,
-	quality: ENCODE_QUALITY,
 };
+
+/** Inclusive percent steps offered by the preview slider. 80 stays the default. */
+export const QUALITY_PERCENT_MIN = 10;
+export const QUALITY_PERCENT_MAX = 100;
+export const QUALITY_PERCENT_STEP = 10;
+export const DEFAULT_QUALITY_PERCENT = 80;
 
 /** WebP stays the default. JPEG is chosen from the preview, for the whole selection. */
 export const COMPRESS_FORMATS: readonly CompressFormat[] = [WEBP_FORMAT, JPEG_FORMAT];
@@ -44,8 +44,17 @@ export function compressFormatById(id: string): CompressFormat | null {
 	return COMPRESS_FORMATS.find((format) => format.id === id) ?? null;
 }
 
-export function qualityLabel(format: CompressFormat): string {
-	return `${Math.round(format.quality * 100)}%`;
+export function qualityLabel(percent: number): string {
+	return `${Math.round(percent)}%`;
+}
+
+/** Snap to the slider steps so a drag cannot ask for a quality we do not cache. */
+export function normalizeQuality(percent: number): number {
+	if (!Number.isFinite(percent)) {
+		return DEFAULT_QUALITY_PERCENT;
+	}
+	const snapped = Math.round(percent / QUALITY_PERCENT_STEP) * QUALITY_PERCENT_STEP;
+	return Math.min(QUALITY_PERCENT_MAX, Math.max(QUALITY_PERCENT_MIN, snapped));
 }
 
 export function encodedPreviewUrl(bytes: ArrayBuffer, format: CompressFormat): string {
@@ -58,6 +67,8 @@ export interface EncodedImage {
 	compressed: ArrayBuffer;
 	note: string | null;
 	format: CompressFormat;
+	/** Stepped percent, 10–100. */
+	quality: number;
 }
 
 /**
@@ -69,13 +80,15 @@ export async function encodeVaultImage(
 	app: App,
 	file: TFile,
 	format: CompressFormat,
+	qualityPercent: number,
 ): Promise<EncodedImage> {
+	const quality = normalizeQuality(qualityPercent);
 	const current = app.vault.getAbstractFileByPath(file.path);
 	if (!(current instanceof TFile)) {
 		throw new Error('File no longer exists');
 	}
 	const original = await app.vault.readBinary(current);
-	const compressed = await encodeCanvas(original, mimeTypeFor(current), format);
+	const compressed = await encodeCanvas(original, mimeTypeFor(current), format, quality);
 	if (!(app.vault.getAbstractFileByPath(current.path) instanceof TFile)) {
 		throw new Error('File no longer exists');
 	}
@@ -85,6 +98,7 @@ export async function encodeVaultImage(
 		compressed,
 		note: compressionNote(current, original),
 		format,
+		quality,
 	};
 }
 
@@ -96,6 +110,7 @@ async function encodeCanvas(
 	bytes: ArrayBuffer,
 	mimeType: string,
 	format: CompressFormat,
+	qualityPercent: number,
 ): Promise<ArrayBuffer> {
 	if (bytes.byteLength === 0) {
 		throw new Error('The file is empty');
@@ -103,7 +118,7 @@ async function encodeCanvas(
 	const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
 	try {
 		const image = await loadImage(url);
-		return await encodeImage(image, format);
+		return await encodeImage(image, format, qualityPercent);
 	} finally {
 		URL.revokeObjectURL(url);
 	}
@@ -120,7 +135,11 @@ async function loadImage(url: string): Promise<HTMLImageElement> {
 	return image;
 }
 
-async function encodeImage(image: HTMLImageElement, format: CompressFormat): Promise<ArrayBuffer> {
+async function encodeImage(
+	image: HTMLImageElement,
+	format: CompressFormat,
+	qualityPercent: number,
+): Promise<ArrayBuffer> {
 	const width = image.naturalWidth;
 	const height = image.naturalHeight;
 	if (width <= 0 || height <= 0) {
@@ -149,7 +168,7 @@ async function encodeImage(image: HTMLImageElement, format: CompressFormat): Pro
 		} catch {
 			throw new Error('This image cannot be encoded');
 		}
-		const blob = await canvasToEncoded(canvas, format);
+		const blob = await canvasToEncoded(canvas, format, qualityPercent);
 		const encoded = await blob.arrayBuffer();
 		if (encoded.byteLength === 0) {
 			throw new Error(`${format.label} encoding failed`);
@@ -162,7 +181,13 @@ async function encodeImage(image: HTMLImageElement, format: CompressFormat): Pro
 	}
 }
 
-function canvasToEncoded(canvas: HTMLCanvasElement, format: CompressFormat): Promise<Blob> {
+function canvasToEncoded(
+	canvas: HTMLCanvasElement,
+	format: CompressFormat,
+	qualityPercent: number,
+): Promise<Blob> {
+	// `toBlob` takes a 0–1 fraction. The slider and cache speak in percent.
+	const quality = qualityPercent / 100;
 	return new Promise((resolve, reject) => {
 		try {
 			canvas.toBlob(
@@ -174,7 +199,7 @@ function canvasToEncoded(canvas: HTMLCanvasElement, format: CompressFormat): Pro
 					resolve(blob);
 				},
 				format.mimeType,
-				format.quality,
+				quality,
 			);
 		} catch (error) {
 			reject(error instanceof Error ? error : new Error(`${format.label} encoding failed`));

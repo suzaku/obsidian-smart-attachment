@@ -1,4 +1,12 @@
-import { type App, ButtonComponent, DropdownComponent, Modal, Notice, type TFile } from 'obsidian';
+import {
+	type App,
+	ButtonComponent,
+	DropdownComponent,
+	Modal,
+	Notice,
+	SliderComponent,
+	type TFile,
+} from 'obsidian';
 import {
 	describeSavings,
 	errorDetail,
@@ -11,9 +19,14 @@ import {
 	type CompressFormat,
 	compressFormatById,
 	DEFAULT_COMPRESS_FORMAT,
+	DEFAULT_QUALITY_PERCENT,
 	type EncodedImage,
 	encodedPreviewUrl,
 	encodeVaultImage,
+	normalizeQuality,
+	QUALITY_PERCENT_MAX,
+	QUALITY_PERCENT_MIN,
+	QUALITY_PERCENT_STEP,
 	qualityLabel,
 	replaceWithEncoded,
 } from './encode';
@@ -33,17 +46,22 @@ interface CompressOffer {
 	previewUrl: string | null;
 	selected: boolean;
 	format: CompressFormat;
+	quality: number;
 }
 
 /** One finished compression round. Preview URLs stay valid until the dialog closes. */
 interface CachedRound {
 	readonly format: CompressFormat;
+	readonly quality: number;
 	offers: CompressOffer[];
 	single: EncodedImage | null;
 	failureFile: TFile | null;
 	failure: unknown;
 	previewUrl: string | null;
 }
+
+/** After the thumb is released, wait so a click or key repeat does not encode every step. */
+const QUALITY_DEBOUNCE_MS = 300;
 
 const openModals = new Set<Modal>();
 let formatControlSeq = 0;
@@ -70,6 +88,7 @@ export function dismissCompressModals(): void {
 class CompressModal extends Modal {
 	private readonly single: boolean;
 	private format: CompressFormat = DEFAULT_COMPRESS_FORMAT;
+	private quality = DEFAULT_QUALITY_PERCENT;
 	private singleOffer: EncodedImage | null = null;
 	private offers: CompressOffer[] = [];
 	private previewUrl: string | null = null;
@@ -79,6 +98,12 @@ class CompressModal extends Modal {
 	private replaceButton: ButtonComponent | null = null;
 	private cancelButton: ButtonComponent | null = null;
 	private formatDropdown: DropdownComponent | null = null;
+	private qualitySlider: SliderComponent | null = null;
+	private qualityValueEl: HTMLElement | null = null;
+	private qualityTimer: number | null = null;
+	private qualitySettling = false;
+	private qualityDragging = false;
+	private qualityDragAbort: AbortController | null = null;
 	private previewButton: HTMLButtonElement | null = null;
 	private lightbox: ImageLightbox | null = null;
 	private replacing = false;
@@ -87,7 +112,7 @@ class CompressModal extends Modal {
 	private focusFormatOnRender = false;
 	private closed = false;
 	/**
-	 * Encoded bytes for formats already tried in this dialog.
+	 * Encoded bytes for format and quality combinations already tried.
 	 * Switching back must not encode again. Revoked only when the user decides.
 	 */
 	private readonly rounds = new Map<string, CachedRound>();
@@ -112,6 +137,9 @@ class CompressModal extends Modal {
 		super.onClose();
 		this.closed = true;
 		this.generation += 1;
+		this.qualityDragging = false;
+		this.endQualityDrag();
+		this.clearQualityTimer();
 		openModals.delete(this);
 		this.lightbox?.close();
 		this.lightbox = null;
@@ -148,14 +176,16 @@ class CompressModal extends Modal {
 			return;
 		}
 		const format = this.format;
+		const quality = this.quality;
 		try {
-			const encoded = await encodeVaultImage(this.app, item.file, format);
+			const encoded = await encodeVaultImage(this.app, item.file, format, quality);
 			if (!this.isCurrentRun(generation)) {
 				return;
 			}
 			this.compressing = false;
 			this.rememberRound({
 				format,
+				quality: encoded.quality,
 				offers: [],
 				single: encoded,
 				failureFile: null,
@@ -170,6 +200,7 @@ class CompressModal extends Modal {
 			this.compressing = false;
 			this.rememberRound({
 				format,
+				quality,
 				offers: [],
 				single: null,
 				failureFile: item.file,
@@ -182,6 +213,7 @@ class CompressModal extends Modal {
 
 	private async runBatch(generation: number): Promise<void> {
 		const format = this.format;
+		const quality = this.quality;
 		const offers: CompressOffer[] = [];
 		for (let index = 0; index < this.files.length; index++) {
 			if (!this.isCurrentRun(generation)) {
@@ -198,7 +230,7 @@ class CompressModal extends Modal {
 				this.revokeOffers(offers);
 				return;
 			}
-			offers.push(await this.encodeOffer(item, format));
+			offers.push(await this.encodeOffer(item, format, quality));
 		}
 		if (!this.isCurrentRun(generation)) {
 			this.revokeOffers(offers);
@@ -207,6 +239,7 @@ class CompressModal extends Modal {
 		this.compressing = false;
 		this.rememberRound({
 			format,
+			quality,
 			offers,
 			single: null,
 			failureFile: null,
@@ -217,9 +250,13 @@ class CompressModal extends Modal {
 		this.renderBatch();
 	}
 
-	private async encodeOffer(item: CompressInput, format: CompressFormat): Promise<CompressOffer> {
+	private async encodeOffer(
+		item: CompressInput,
+		format: CompressFormat,
+		quality: number,
+	): Promise<CompressOffer> {
 		try {
-			const encoded = await encodeVaultImage(this.app, item.file, format);
+			const encoded = await encodeVaultImage(this.app, item.file, format, quality);
 			return {
 				file: encoded.file,
 				originalSize: encoded.originalSize,
@@ -229,6 +266,7 @@ class CompressModal extends Modal {
 				previewUrl: encodedPreviewUrl(encoded.compressed, format),
 				selected: encoded.compressed.byteLength <= encoded.originalSize,
 				format,
+				quality: encoded.quality,
 			};
 		} catch (error) {
 			return {
@@ -240,6 +278,7 @@ class CompressModal extends Modal {
 				previewUrl: null,
 				selected: false,
 				format,
+				quality,
 			};
 		}
 	}
@@ -248,7 +287,7 @@ class CompressModal extends Modal {
 		this.resetContent();
 		this.setTitle('Compressing');
 		this.modalEl.setAttribute('aria-busy', 'true');
-		this.renderFormatControl();
+		this.renderSettings();
 		const pending = this.contentEl.createDiv({ cls: 'smart-attachment-compress-pending' });
 		pending.setAttribute('role', 'status');
 		pending.setAttribute('aria-live', 'polite');
@@ -306,7 +345,7 @@ class CompressModal extends Modal {
 	}
 
 	private encodingStatus(index?: number): string {
-		const status = `Encoding ${this.format.label} at ${qualityLabel(this.format)}`;
+		const status = `Encoding ${this.format.label} at ${qualityLabel(this.quality)}`;
 		if (index === undefined) {
 			return status;
 		}
@@ -329,7 +368,7 @@ class CompressModal extends Modal {
 		this.resetContent();
 		this.setTitle(`Compressed ${offer.format.label}`);
 		this.modalEl.setAttribute('aria-busy', 'false');
-		this.renderFormatControl();
+		this.renderSettings();
 
 		this.previewUrl = this.retainedPreviewUrl(offer);
 		const preview = contentEl.createEl('button', {
@@ -363,6 +402,7 @@ class CompressModal extends Modal {
 			offer.originalSize,
 			offer.compressed.byteLength,
 			offer.format,
+			offer.quality,
 		);
 		if (offer.note) {
 			contentEl.createDiv({
@@ -391,7 +431,7 @@ class CompressModal extends Modal {
 		this.resetContent();
 		this.setTitle('Could not compress');
 		this.modalEl.setAttribute('aria-busy', 'false');
-		this.renderFormatControl();
+		this.renderSettings();
 		this.contentEl.createDiv({
 			cls: 'smart-attachment-compress-pending-name',
 			text: file.name,
@@ -408,7 +448,7 @@ class CompressModal extends Modal {
 		this.resetContent();
 		this.setTitle(`Compressed ${this.format.label}`);
 		this.modalEl.setAttribute('aria-busy', 'false');
-		this.renderFormatControl();
+		this.renderSettings();
 		const list = this.contentEl.createEl('ul', { cls: 'smart-attachment-compress-batch-list' });
 		for (const offer of this.offers) {
 			this.renderOffer(list, offer);
@@ -487,6 +527,7 @@ class CompressModal extends Modal {
 			offer.originalSize,
 			offer.compressed.byteLength,
 			offer.format,
+			offer.quality,
 		);
 		if (offer.note) {
 			body.createDiv({
@@ -533,6 +574,7 @@ class CompressModal extends Modal {
 		this.replaceButton?.setDisabled(locked || count === 0);
 		this.cancelButton?.setDisabled(locked);
 		this.formatDropdown?.setDisabled(locked);
+		this.qualitySlider?.setDisabled(this.sliderLocked());
 		if (!locked && this.offers.some((offer) => offer.selected && offerSaves(offer))) {
 			this.replaceButton?.setCta();
 			return;
@@ -622,14 +664,21 @@ class CompressModal extends Modal {
 		this.replaceButton?.setDisabled(busy);
 		this.replaceButton?.setButtonText(busy ? 'Replacing…' : 'Replace');
 		this.formatDropdown?.setDisabled(busy || this.compressing);
+		this.qualitySlider?.setDisabled(busy || this.compressing);
 		if (this.previewButton) {
 			this.previewButton.disabled = busy;
 		}
 	}
 
-	/** One format for the whole selection. A format already encoded is shown from cache. */
-	private renderFormatControl(): void {
-		const row = this.contentEl.createDiv({ cls: 'smart-attachment-compress-format' });
+	/** Format and quality apply to the whole selection. A tried pair is shown from cache. */
+	private renderSettings(): void {
+		const controls = this.contentEl.createDiv({ cls: 'smart-attachment-compress-controls' });
+		this.renderFormatControl(controls);
+		this.renderQualityControl(controls);
+	}
+
+	private renderFormatControl(parent: HTMLElement): void {
+		const row = parent.createDiv({ cls: 'smart-attachment-compress-format' });
 		const id = `smart-attachment-compress-format-${++formatControlSeq}`;
 		row.createEl('label', {
 			cls: 'smart-attachment-compress-format-label',
@@ -653,6 +702,35 @@ class CompressModal extends Modal {
 		}
 	}
 
+	private renderQualityControl(parent: HTMLElement): void {
+		const row = parent.createDiv({ cls: 'smart-attachment-compress-quality' });
+		const id = `smart-attachment-compress-quality-${++formatControlSeq}`;
+		row.createEl('label', {
+			cls: 'smart-attachment-compress-format-label',
+			text: 'Quality',
+			attr: { for: id },
+		});
+		const control = row.createDiv({ cls: 'smart-attachment-compress-quality-control' });
+		const slider = new SliderComponent(control);
+		this.qualitySlider = slider;
+		slider.setLimits(QUALITY_PERCENT_MIN, QUALITY_PERCENT_MAX, QUALITY_PERCENT_STEP);
+		slider.setValue(this.quality);
+		slider.setInstant(true);
+		slider.sliderEl.id = id;
+		slider.setDisabled(this.sliderLocked());
+		slider.onChange((value) => {
+			this.changeQuality(value);
+		});
+		slider.sliderEl.addEventListener('input', () => {
+			this.changeQuality(slider.getValue());
+		});
+		this.bindQualityDrag(slider);
+		this.qualityValueEl = control.createSpan({
+			cls: 'smart-attachment-compress-quality-value',
+			text: qualityLabel(this.quality),
+		});
+	}
+
 	private changeFormat(value: string): void {
 		if (this.controlsLocked() || this.closed) {
 			return;
@@ -664,12 +742,121 @@ class CompressModal extends Modal {
 		const doc = this.containerEl.ownerDocument;
 		this.focusFormatOnRender = this.formatDropdown?.selectEl === doc.activeElement;
 		this.format = format;
-		const cached = this.rounds.get(format.id);
+		const cached = this.rounds.get(roundKey(format.id, this.quality));
 		if (cached) {
 			this.showCached(cached);
 			return;
 		}
 		this.beginCompression();
+	}
+
+	private bindQualityDrag(slider: SliderComponent): void {
+		slider.sliderEl.addEventListener('pointerdown', (event) => {
+			if (event.button !== 0 && event.pointerType === 'mouse') {
+				return;
+			}
+			this.beginQualityDrag(slider);
+		});
+	}
+
+	private beginQualityDrag(slider: SliderComponent): void {
+		this.endQualityDrag();
+		this.qualityDragging = true;
+		this.clearQualityTimer();
+		const abort = new AbortController();
+		this.qualityDragAbort = abort;
+		const doc = slider.sliderEl.ownerDocument;
+		const end = () => {
+			this.qualityDragging = false;
+			this.endQualityDrag();
+			this.scheduleQualityCommit(slider.getValue());
+		};
+		doc.addEventListener('pointerup', end, { signal: abort.signal });
+		doc.addEventListener('pointercancel', end, { signal: abort.signal });
+	}
+
+	private endQualityDrag(): void {
+		this.qualityDragAbort?.abort();
+		this.qualityDragAbort = null;
+	}
+
+	private changeQuality(value: number): void {
+		if (this.closed || this.compressing || this.replacing) {
+			return;
+		}
+		const quality = normalizeQuality(value);
+		if (this.qualityValueEl) {
+			this.qualityValueEl.textContent = qualityLabel(quality);
+		}
+		// A drag keeps moving. Encoding waits until the pointer is released.
+		if (this.qualityDragging) {
+			this.clearQualityTimer();
+			this.setQualityPending(quality !== this.quality);
+			return;
+		}
+		this.scheduleQualityCommit(quality);
+	}
+
+	private scheduleQualityCommit(value: number): void {
+		if (this.closed || this.compressing || this.replacing || this.qualityDragging) {
+			return;
+		}
+		const quality = normalizeQuality(value);
+		this.clearQualityTimer();
+		if (quality === this.quality) {
+			this.setQualityPending(false);
+			return;
+		}
+		this.setQualityPending(true);
+		const win = this.containerEl.ownerDocument.defaultView ?? window;
+		this.qualityTimer = win.setTimeout(() => {
+			this.qualityTimer = null;
+			this.commitQuality(quality);
+		}, QUALITY_DEBOUNCE_MS);
+	}
+
+	private commitQuality(quality: number): void {
+		if (this.closed || this.compressing || this.replacing || this.qualityDragging) {
+			return;
+		}
+		const snapped = normalizeQuality(quality);
+		if (snapped === this.quality) {
+			this.setQualityPending(false);
+			return;
+		}
+		this.quality = snapped;
+		this.qualitySettling = false;
+		const cached = this.rounds.get(roundKey(this.format.id, snapped));
+		if (cached) {
+			this.showCached(cached);
+			return;
+		}
+		this.beginCompression();
+	}
+
+	private setQualityPending(pending: boolean): void {
+		this.qualitySettling = pending;
+		this.contentEl.toggleClass('is-busy', pending || this.replacing);
+		const locked = this.controlsLocked();
+		this.formatDropdown?.setDisabled(locked);
+		this.cancelButton?.setDisabled(locked);
+		if (this.previewButton) {
+			this.previewButton.disabled = locked;
+		}
+		if (this.single) {
+			this.replaceButton?.setDisabled(locked);
+			return;
+		}
+		this.updateActions();
+	}
+
+	private clearQualityTimer(): void {
+		if (this.qualityTimer === null) {
+			return;
+		}
+		const win = this.containerEl.ownerDocument.defaultView ?? window;
+		win.clearTimeout(this.qualityTimer);
+		this.qualityTimer = null;
 	}
 
 	private showCached(round: CachedRound): void {
@@ -687,11 +874,11 @@ class CompressModal extends Modal {
 	}
 
 	private rememberRound(round: CachedRound): void {
-		this.rounds.set(round.format.id, round);
+		this.rounds.set(roundKey(round.format.id, round.quality), round);
 	}
 
 	private retainedPreviewUrl(offer: EncodedImage): string {
-		const round = this.rounds.get(offer.format.id);
+		const round = this.rounds.get(roundKey(offer.format.id, offer.quality));
 		if (round?.previewUrl) {
 			return round.previewUrl;
 		}
@@ -742,6 +929,8 @@ class CompressModal extends Modal {
 		this.replaceButton = null;
 		this.cancelButton = null;
 		this.formatDropdown = null;
+		this.qualitySlider = null;
+		this.qualityValueEl = null;
 		this.summaryEl = null;
 		this.progressName = null;
 		this.progressStatus = null;
@@ -773,6 +962,11 @@ class CompressModal extends Modal {
 	}
 
 	private controlsLocked(): boolean {
+		return this.compressing || this.replacing || this.qualitySettling;
+	}
+
+	/** The slider stays usable while its value is settling. Encoding still locks it. */
+	private sliderLocked(): boolean {
 		return this.compressing || this.replacing;
 	}
 
@@ -845,6 +1039,7 @@ function appendCompressionComparison(
 	originalSize: number,
 	compressedSize: number,
 	format: CompressFormat,
+	quality: number,
 ): void {
 	const table = parent.createEl('table', {
 		cls: 'smart-attachment-compress-compare',
@@ -865,10 +1060,14 @@ function appendCompressionComparison(
 		body,
 		format.label,
 		formatBytes(compressedSize),
-		qualityLabel(format),
+		qualityLabel(quality),
 		savings.text,
 		savings.larger,
 	);
+}
+
+function roundKey(formatId: string, quality: number): string {
+	return `${formatId}:${quality}`;
 }
 
 function appendCompareHeader(table: HTMLTableElement): void {

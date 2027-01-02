@@ -24,13 +24,20 @@
 	gap: 0.45em;
 }
 
-.smart-attachment-compress-format {
+.smart-attachment-compress-controls {
+	display: flex;
+	flex-direction: column;
+	gap: 0.7em;
+	padding-bottom: 0.65em;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.smart-attachment-compress-format,
+.smart-attachment-compress-quality {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 0.75em;
-	padding-bottom: 0.65em;
-	border-bottom: 1px solid var(--background-modifier-border);
 }
 
 .smart-attachment-compress-format-label {
@@ -41,6 +48,28 @@
 .smart-attachment-compress-format select.dropdown {
 	width: auto;
 	min-width: 7.5rem;
+}
+
+.smart-attachment-compress-quality-control {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 0.65em;
+	min-width: 0;
+}
+
+.smart-attachment-compress-quality-control .slider {
+	width: 8.5rem;
+	max-width: 42vw;
+	margin: 0;
+}
+
+.smart-attachment-compress-quality-value {
+	min-width: 3.2em;
+	font-variant-numeric: tabular-nums;
+	text-align: end;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
 }
 
 .smart-attachment-compress-pending {
