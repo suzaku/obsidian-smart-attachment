@@ -1,4 +1,4 @@
-import { type App, ButtonComponent, Modal, Notice, type TFile } from 'obsidian';
+import { type App, ButtonComponent, DropdownComponent, Modal, Notice, type TFile } from 'obsidian';
 import {
 	describeSavings,
 	errorDetail,
@@ -6,14 +6,18 @@ import {
 	formatLabel,
 	savingsPercent,
 } from './compress-format';
-import { ImageLightbox } from './image-lightbox';
 import {
+	COMPRESS_FORMATS,
+	type CompressFormat,
+	compressFormatById,
+	DEFAULT_COMPRESS_FORMAT,
 	type EncodedImage,
+	encodedPreviewUrl,
 	encodeVaultImage,
-	replaceWithWebp,
-	webpPreviewUrl,
-	webpQualityLabel,
-} from './webp';
+	qualityLabel,
+	replaceWithEncoded,
+} from './encode';
+import { ImageLightbox } from './image-lightbox';
 
 export interface CompressInput {
 	readonly file: TFile;
@@ -28,9 +32,11 @@ interface CompressOffer {
 	error: string | null;
 	previewUrl: string | null;
 	selected: boolean;
+	format: CompressFormat;
 }
 
 const openModals = new Set<Modal>();
+let formatControlSeq = 0;
 
 /** One dialog for every selection. A single file uses the large preview; more than one uses the list. */
 export function openCompressModal(
@@ -53,6 +59,7 @@ export function dismissCompressModals(): void {
 
 class CompressModal extends Modal {
 	private readonly single: boolean;
+	private format: CompressFormat = DEFAULT_COMPRESS_FORMAT;
 	private singleOffer: EncodedImage | null = null;
 	private offers: CompressOffer[] = [];
 	private previewUrl: string | null = null;
@@ -61,9 +68,13 @@ class CompressModal extends Modal {
 	private summaryEl: HTMLElement | null = null;
 	private replaceButton: ButtonComponent | null = null;
 	private cancelButton: ButtonComponent | null = null;
+	private formatDropdown: DropdownComponent | null = null;
 	private previewButton: HTMLButtonElement | null = null;
 	private lightbox: ImageLightbox | null = null;
 	private replacing = false;
+	private compressing = false;
+	private generation = 0;
+	private focusFormatOnRender = false;
 	private closed = false;
 
 	constructor(
@@ -79,21 +90,13 @@ class CompressModal extends Modal {
 	onOpen(): void {
 		this.contentEl.addClass('smart-attachment-compress-result');
 		this.modalEl.addClass('smart-attachment-compress-modal');
-		this.renderPending();
-		// Let the working state paint before canvas encoding blocks the main thread.
-		const win = this.containerEl.ownerDocument.defaultView ?? window;
-		win.requestAnimationFrame(() => {
-			win.requestAnimationFrame(() => {
-				if (!this.closed) {
-					void this.run();
-				}
-			});
-		});
+		this.beginCompression();
 	}
 
 	onClose(): void {
 		super.onClose();
 		this.closed = true;
+		this.generation += 1;
 		openModals.delete(this);
 		this.lightbox?.close();
 		this.lightbox = null;
@@ -102,36 +105,56 @@ class CompressModal extends Modal {
 		this.contentEl.empty();
 	}
 
-	private async run(): Promise<void> {
-		if (this.single) {
-			await this.runSingle();
-			return;
-		}
-		await this.runBatch();
+	private beginCompression(): void {
+		const generation = ++this.generation;
+		this.compressing = true;
+		this.renderPending();
+		// Let the working state paint before canvas encoding blocks the main thread.
+		const win = this.containerEl.ownerDocument.defaultView ?? window;
+		win.requestAnimationFrame(() => {
+			win.requestAnimationFrame(() => {
+				if (this.isCurrentRun(generation)) {
+					void this.run(generation);
+				}
+			});
+		});
 	}
 
-	private async runSingle(): Promise<void> {
+	private async run(generation: number): Promise<void> {
+		if (this.single) {
+			await this.runSingle(generation);
+			return;
+		}
+		await this.runBatch(generation);
+	}
+
+	private async runSingle(generation: number): Promise<void> {
 		const item = this.files[0];
 		if (!item) {
 			return;
 		}
+		const format = this.format;
 		try {
-			const encoded = await encodeVaultImage(this.app, item.file);
-			if (!this.canShow()) {
+			const encoded = await encodeVaultImage(this.app, item.file, format);
+			if (!this.isCurrentRun(generation)) {
 				return;
 			}
+			this.compressing = false;
 			this.renderSingle(encoded);
 		} catch (error) {
-			if (this.canShow()) {
-				this.renderFailure(item.file, error);
+			if (!this.isCurrentRun(generation)) {
+				return;
 			}
+			this.compressing = false;
+			this.renderFailure(item.file, error);
 		}
 	}
 
-	private async runBatch(): Promise<void> {
+	private async runBatch(generation: number): Promise<void> {
+		const format = this.format;
 		const offers: CompressOffer[] = [];
 		for (let index = 0; index < this.files.length; index++) {
-			if (!this.canShow()) {
+			if (!this.isCurrentRun(generation)) {
 				this.revokeOffers(offers);
 				return;
 			}
@@ -141,31 +164,33 @@ class CompressModal extends Modal {
 			}
 			this.setProgress(index + 1, item.file.name);
 			await this.paint();
-			if (!this.canShow()) {
+			if (!this.isCurrentRun(generation)) {
 				this.revokeOffers(offers);
 				return;
 			}
-			offers.push(await this.encodeOffer(item));
+			offers.push(await this.encodeOffer(item, format));
 		}
-		if (!this.canShow()) {
+		if (!this.isCurrentRun(generation)) {
 			this.revokeOffers(offers);
 			return;
 		}
+		this.compressing = false;
 		this.offers = offers;
 		this.renderBatch();
 	}
 
-	private async encodeOffer(item: CompressInput): Promise<CompressOffer> {
+	private async encodeOffer(item: CompressInput, format: CompressFormat): Promise<CompressOffer> {
 		try {
-			const encoded = await encodeVaultImage(this.app, item.file);
+			const encoded = await encodeVaultImage(this.app, item.file, format);
 			return {
 				file: encoded.file,
 				originalSize: encoded.originalSize,
 				compressed: encoded.compressed,
 				note: encoded.note,
 				error: null,
-				previewUrl: webpPreviewUrl(encoded.compressed),
+				previewUrl: encodedPreviewUrl(encoded.compressed, format),
 				selected: encoded.compressed.byteLength <= encoded.originalSize,
+				format,
 			};
 		} catch (error) {
 			return {
@@ -176,6 +201,7 @@ class CompressModal extends Modal {
 				error: errorDetail(error),
 				previewUrl: null,
 				selected: false,
+				format,
 			};
 		}
 	}
@@ -184,6 +210,7 @@ class CompressModal extends Modal {
 		this.resetContent();
 		this.setTitle('Compressing');
 		this.modalEl.setAttribute('aria-busy', 'true');
+		this.renderFormatControl();
 		const pending = this.contentEl.createDiv({ cls: 'smart-attachment-compress-pending' });
 		pending.setAttribute('role', 'status');
 		pending.setAttribute('aria-live', 'polite');
@@ -202,7 +229,7 @@ class CompressModal extends Modal {
 			}
 			pending.createDiv({
 				cls: 'smart-attachment-compress-pending-status',
-				text: `Encoding WebP at ${webpQualityLabel()}`,
+				text: this.encodingStatus(),
 			});
 			const meta = this.pendingMeta();
 			if (meta) {
@@ -217,10 +244,10 @@ class CompressModal extends Modal {
 			});
 			this.progressStatus = pending.createDiv({
 				cls: 'smart-attachment-compress-pending-status',
-				text: `Encoding WebP at ${webpQualityLabel()}`,
+				text: this.encodingStatus(),
 			});
 		}
-		this.renderClose('Cancel');
+		this.renderClose('Cancel', true);
 	}
 
 	private pendingMeta(): string {
@@ -240,13 +267,21 @@ class CompressModal extends Modal {
 		return parts.join(' · ');
 	}
 
+	private encodingStatus(index?: number): string {
+		const status = `Encoding ${this.format.label} at ${qualityLabel(this.format)}`;
+		if (index === undefined) {
+			return status;
+		}
+		return `${status} · ${index} of ${this.files.length}`;
+	}
+
 	private setProgress(index: number, name: string): void {
 		if (this.progressName) {
 			this.progressName.textContent = name;
 			this.progressName.title = name;
 		}
 		if (this.progressStatus) {
-			this.progressStatus.textContent = `Encoding WebP at ${webpQualityLabel()} · ${index} of ${this.files.length}`;
+			this.progressStatus.textContent = this.encodingStatus(index);
 		}
 	}
 
@@ -254,16 +289,17 @@ class CompressModal extends Modal {
 		this.singleOffer = offer;
 		const { contentEl } = this;
 		this.resetContent();
-		this.setTitle('Compressed WebP');
+		this.setTitle(`Compressed ${offer.format.label}`);
 		this.modalEl.setAttribute('aria-busy', 'false');
+		this.renderFormatControl();
 
-		this.previewUrl = webpPreviewUrl(offer.compressed);
+		this.previewUrl = encodedPreviewUrl(offer.compressed, offer.format);
 		const preview = contentEl.createEl('button', {
 			cls: 'smart-attachment-compress-preview-button',
 			attr: {
 				type: 'button',
-				'aria-label': 'Inspect the compressed WebP',
-				title: 'Inspect the compressed WebP',
+				'aria-label': `Inspect the compressed ${offer.format.label}`,
+				title: `Inspect the compressed ${offer.format.label}`,
 			},
 		});
 		this.previewButton = preview;
@@ -278,8 +314,8 @@ class CompressModal extends Modal {
 		preview.addEventListener('click', () => {
 			this.openPreview(previewImage, {
 				src: this.previewUrl ?? '',
-				alt: 'Compressed WebP preview',
-				title: 'Compressed WebP',
+				alt: `Compressed ${offer.format.label} preview`,
+				title: `Compressed ${offer.format.label}`,
 				restoreFocus: true,
 			});
 		});
@@ -288,6 +324,7 @@ class CompressModal extends Modal {
 			offer.file,
 			offer.originalSize,
 			offer.compressed.byteLength,
+			offer.format,
 		);
 		if (offer.note) {
 			contentEl.createDiv({
@@ -316,6 +353,7 @@ class CompressModal extends Modal {
 		this.resetContent();
 		this.setTitle('Could not compress');
 		this.modalEl.setAttribute('aria-busy', 'false');
+		this.renderFormatControl();
 		this.contentEl.createDiv({
 			cls: 'smart-attachment-compress-pending-name',
 			text: file.name,
@@ -330,8 +368,9 @@ class CompressModal extends Modal {
 
 	private renderBatch(): void {
 		this.resetContent();
-		this.setTitle('Compressed WebP');
+		this.setTitle(`Compressed ${this.format.label}`);
 		this.modalEl.setAttribute('aria-busy', 'false');
+		this.renderFormatControl();
 		const list = this.contentEl.createEl('ul', { cls: 'smart-attachment-compress-batch-list' });
 		for (const offer of this.offers) {
 			this.renderOffer(list, offer);
@@ -409,6 +448,7 @@ class CompressModal extends Modal {
 			offer.file,
 			offer.originalSize,
 			offer.compressed.byteLength,
+			offer.format,
 		);
 		if (offer.note) {
 			body.createDiv({
@@ -450,10 +490,12 @@ class CompressModal extends Modal {
 				: count > 1
 					? `Replace ${count}`
 					: 'Replace';
+		const locked = this.controlsLocked();
 		this.replaceButton?.setButtonText(this.replacing ? 'Replacing…' : label);
-		this.replaceButton?.setDisabled(this.replacing || count === 0);
-		this.cancelButton?.setDisabled(this.replacing);
-		if (!this.replacing && this.offers.some((offer) => offer.selected && offerSaves(offer))) {
+		this.replaceButton?.setDisabled(locked || count === 0);
+		this.cancelButton?.setDisabled(locked);
+		this.formatDropdown?.setDisabled(locked);
+		if (!locked && this.offers.some((offer) => offer.selected && offerSaves(offer))) {
 			this.replaceButton?.setCta();
 			return;
 		}
@@ -461,6 +503,9 @@ class CompressModal extends Modal {
 	}
 
 	private async accept(): Promise<void> {
+		if (this.controlsLocked()) {
+			return;
+		}
 		if (this.single) {
 			await this.acceptSingle();
 			return;
@@ -476,7 +521,12 @@ class CompressModal extends Modal {
 		this.replacing = true;
 		this.setBusy(true);
 		try {
-			const destination = await replaceWithWebp(this.app, offer.file, offer.compressed);
+			const destination = await replaceWithEncoded(
+				this.app,
+				offer.file,
+				offer.compressed,
+				offer.format,
+			);
 			if (!this.closed) {
 				this.close();
 			}
@@ -510,7 +560,7 @@ class CompressModal extends Modal {
 				break;
 			}
 			try {
-				await replaceWithWebp(this.app, offer.file, offer.compressed);
+				await replaceWithEncoded(this.app, offer.file, offer.compressed, offer.format);
 				replaced += 1;
 				saved += offer.originalSize - offer.compressed.byteLength;
 			} catch {
@@ -533,16 +583,60 @@ class CompressModal extends Modal {
 		this.cancelButton?.setDisabled(busy);
 		this.replaceButton?.setDisabled(busy);
 		this.replaceButton?.setButtonText(busy ? 'Replacing…' : 'Replace');
+		this.formatDropdown?.setDisabled(busy || this.compressing);
 		if (this.previewButton) {
 			this.previewButton.disabled = busy;
 		}
+	}
+
+	/** One format for the whole selection. Switching it encodes every image again. */
+	private renderFormatControl(): void {
+		const row = this.contentEl.createDiv({ cls: 'smart-attachment-compress-format' });
+		const id = `smart-attachment-compress-format-${++formatControlSeq}`;
+		row.createEl('label', {
+			cls: 'smart-attachment-compress-format-label',
+			text: 'Format',
+			attr: { for: id },
+		});
+		const dropdown = new DropdownComponent(row);
+		this.formatDropdown = dropdown;
+		for (const format of COMPRESS_FORMATS) {
+			dropdown.addOption(format.id, format.label);
+		}
+		dropdown.setValue(this.format.id);
+		dropdown.selectEl.id = id;
+		dropdown.setDisabled(this.controlsLocked());
+		dropdown.onChange((value) => {
+			this.changeFormat(value);
+		});
+		if (!this.controlsLocked() && this.focusFormatOnRender) {
+			this.focusFormatOnRender = false;
+			dropdown.selectEl.focus();
+		}
+	}
+
+	private changeFormat(value: string): void {
+		if (this.controlsLocked() || this.closed) {
+			return;
+		}
+		const format = compressFormatById(value);
+		if (!format || format.id === this.format.id) {
+			return;
+		}
+		const doc = this.containerEl.ownerDocument;
+		this.focusFormatOnRender = this.formatDropdown?.selectEl === doc.activeElement;
+		this.format = format;
+		this.revokeOffers(this.offers);
+		this.offers = [];
+		this.singleOffer = null;
+		this.beginCompression();
 	}
 
 	private openPreview(
 		sourceEl: HTMLElement,
 		options: { src: string; alt: string; title: string; restoreFocus?: boolean },
 	): void {
-		if (this.closed || this.replacing || !options.src || this.lightbox) {
+		if (this.closed || this.controlsLocked() || !options.src || this.lightbox) {
 			return;
 		}
 		const lightbox = new ImageLightbox(this.app, {
@@ -563,19 +657,21 @@ class CompressModal extends Modal {
 		lightbox.open();
 	}
 
-	private renderClose(label: string): void {
+	private renderClose(label: string, disabled = false): void {
 		const actions = this.contentEl.createDiv({
 			cls: 'smart-attachment-compress-result-actions modal-button-container',
 		});
 		this.cancelButton = new ButtonComponent(actions).setButtonText(label).onClick(() => {
 			this.close();
 		});
+		this.cancelButton.setDisabled(disabled);
 	}
 
 	private resetContent(): void {
 		this.previewButton = null;
 		this.replaceButton = null;
 		this.cancelButton = null;
+		this.formatDropdown = null;
 		this.summaryEl = null;
 		this.progressName = null;
 		this.progressStatus = null;
@@ -598,6 +694,14 @@ class CompressModal extends Modal {
 				offer.previewUrl = null;
 			}
 		}
+	}
+
+	private controlsLocked(): boolean {
+		return this.compressing || this.replacing;
+	}
+
+	private isCurrentRun(generation: number): boolean {
+		return generation === this.generation && this.canShow();
 	}
 
 	private canShow(): boolean {
@@ -664,6 +768,7 @@ function appendCompressionComparison(
 	file: TFile,
 	originalSize: number,
 	compressedSize: number,
+	format: CompressFormat,
 ): void {
 	const table = parent.createEl('table', {
 		cls: 'smart-attachment-compress-compare',
@@ -682,9 +787,9 @@ function appendCompressionComparison(
 	);
 	appendCompareRow(
 		body,
-		'WebP',
+		format.label,
 		formatBytes(compressedSize),
-		webpQualityLabel(),
+		qualityLabel(format),
 		savings.text,
 		savings.larger,
 	);

@@ -24,6 +24,25 @@
 	gap: 0.45em;
 }
 
+.smart-attachment-compress-format {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75em;
+	padding-bottom: 0.65em;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.smart-attachment-compress-format-label {
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-medium);
+}
+
+.smart-attachment-compress-format select.dropdown {
+	width: auto;
+	min-width: 7.5rem;
+}
+
 .smart-attachment-compress-pending {
 	display: flex;
 	flex-direction: column;

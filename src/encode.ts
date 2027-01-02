@@ -1,37 +1,81 @@
 import { type App, normalizePath, TFile } from 'obsidian';
-import { imageFormatForExtension } from './media-file';
+import { ImageFormat, imageFormatForExtension } from './media-file';
 
-const WEBP_MIME = 'image/webp';
-/** 80% quality for canvas WebP encoding. */
-const WEBP_QUALITY = 0.8;
+/** 80% quality for canvas encoding. WebP and JPEG share it so the preview can compare them. */
+const ENCODE_QUALITY = 0.8;
+
+export type CompressFormatId = 'webp' | 'jpeg';
+
+export interface CompressFormat {
+	readonly id: CompressFormatId;
+	readonly label: string;
+	readonly mimeType: string;
+	/** Extension used when the encoded file needs a new name. */
+	readonly extension: string;
+	/** Extensions that already match this format and can be overwritten in place. */
+	readonly extensions: readonly string[];
+	readonly quality: number;
+}
+
+const WEBP_FORMAT: CompressFormat = {
+	id: 'webp',
+	label: 'WebP',
+	mimeType: 'image/webp',
+	extension: 'webp',
+	extensions: ImageFormat.Webp.extensions,
+	quality: ENCODE_QUALITY,
+};
+
+const JPEG_FORMAT: CompressFormat = {
+	id: 'jpeg',
+	label: 'JPEG',
+	mimeType: 'image/jpeg',
+	extension: 'jpg',
+	extensions: ImageFormat.Jpeg.extensions,
+	quality: ENCODE_QUALITY,
+};
+
+/** WebP stays the default. JPEG is chosen from the preview, for the whole selection. */
+export const COMPRESS_FORMATS: readonly CompressFormat[] = [WEBP_FORMAT, JPEG_FORMAT];
+
+export const DEFAULT_COMPRESS_FORMAT = WEBP_FORMAT;
+
+export function compressFormatById(id: string): CompressFormat | null {
+	return COMPRESS_FORMATS.find((format) => format.id === id) ?? null;
+}
+
+export function qualityLabel(format: CompressFormat): string {
+	return `${Math.round(format.quality * 100)}%`;
+}
+
+export function encodedPreviewUrl(bytes: ArrayBuffer, format: CompressFormat): string {
+	return URL.createObjectURL(new Blob([bytes], { type: format.mimeType }));
+}
 
 export interface EncodedImage {
 	file: TFile;
 	originalSize: number;
 	compressed: ArrayBuffer;
 	note: string | null;
-}
-
-export function webpQualityLabel(): string {
-	return `${Math.round(WEBP_QUALITY * 100)}%`;
-}
-
-export function webpPreviewUrl(bytes: ArrayBuffer): string {
-	return URL.createObjectURL(new Blob([bytes], { type: WEBP_MIME }));
+	format: CompressFormat;
 }
 
 /**
- * Read a vault image and encode it as WebP.
+ * Read a vault image and encode it.
  * Throws if the file disappears or the bytes cannot be encoded. Callers decide
  * whether a thrown error is a failed row or a failed dialog.
  */
-export async function encodeVaultImage(app: App, file: TFile): Promise<EncodedImage> {
+export async function encodeVaultImage(
+	app: App,
+	file: TFile,
+	format: CompressFormat,
+): Promise<EncodedImage> {
 	const current = app.vault.getAbstractFileByPath(file.path);
 	if (!(current instanceof TFile)) {
 		throw new Error('File no longer exists');
 	}
 	const original = await app.vault.readBinary(current);
-	const compressed = await encodeCanvasWebp(original, mimeTypeFor(current));
+	const compressed = await encodeCanvas(original, mimeTypeFor(current), format);
 	if (!(app.vault.getAbstractFileByPath(current.path) instanceof TFile)) {
 		throw new Error('File no longer exists');
 	}
@@ -40,6 +84,7 @@ export async function encodeVaultImage(app: App, file: TFile): Promise<EncodedIm
 		originalSize: original.byteLength,
 		compressed,
 		note: compressionNote(current, original),
+		format,
 	};
 }
 
@@ -47,14 +92,18 @@ export async function encodeVaultImage(app: App, file: TFile): Promise<EncodedIm
  * Resource paths can taint a canvas, and a tainted canvas cannot be encoded.
  * A blob URL stays same-origin, so `toBlob` is allowed to read the pixels.
  */
-async function encodeCanvasWebp(bytes: ArrayBuffer, mimeType: string): Promise<ArrayBuffer> {
+async function encodeCanvas(
+	bytes: ArrayBuffer,
+	mimeType: string,
+	format: CompressFormat,
+): Promise<ArrayBuffer> {
 	if (bytes.byteLength === 0) {
 		throw new Error('The file is empty');
 	}
 	const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
 	try {
 		const image = await loadImage(url);
-		return await encodeImage(image);
+		return await encodeImage(image, format);
 	} finally {
 		URL.revokeObjectURL(url);
 	}
@@ -71,7 +120,7 @@ async function loadImage(url: string): Promise<HTMLImageElement> {
 	return image;
 }
 
-async function encodeImage(image: HTMLImageElement): Promise<ArrayBuffer> {
+async function encodeImage(image: HTMLImageElement, format: CompressFormat): Promise<ArrayBuffer> {
 	const width = image.naturalWidth;
 	const height = image.naturalHeight;
 	if (width <= 0 || height <= 0) {
@@ -91,14 +140,19 @@ async function encodeImage(image: HTMLImageElement): Promise<ArrayBuffer> {
 			throw new Error('Canvas is unavailable');
 		}
 		try {
+			if (format.id === 'jpeg') {
+				// JPEG has no alpha. A transparent canvas otherwise encodes as black.
+				ctx.fillStyle = '#ffffff';
+				ctx.fillRect(0, 0, width, height);
+			}
 			ctx.drawImage(image, 0, 0);
 		} catch {
 			throw new Error('This image cannot be encoded');
 		}
-		const blob = await canvasToWebp(canvas);
+		const blob = await canvasToEncoded(canvas, format);
 		const encoded = await blob.arrayBuffer();
 		if (encoded.byteLength === 0) {
-			throw new Error('WebP encoding failed');
+			throw new Error(`${format.label} encoding failed`);
 		}
 		return encoded;
 	} finally {
@@ -108,47 +162,48 @@ async function encodeImage(image: HTMLImageElement): Promise<ArrayBuffer> {
 	}
 }
 
-function canvasToWebp(canvas: HTMLCanvasElement): Promise<Blob> {
+function canvasToEncoded(canvas: HTMLCanvasElement, format: CompressFormat): Promise<Blob> {
 	return new Promise((resolve, reject) => {
 		try {
 			canvas.toBlob(
 				(blob) => {
-					if (!blob || !isWebpBlob(blob)) {
-						reject(new Error('WebP encoding is not supported'));
+					if (!blob || !isEncodedBlob(blob, format)) {
+						reject(new Error(`${format.label} encoding is not supported`));
 						return;
 					}
 					resolve(blob);
 				},
-				WEBP_MIME,
-				WEBP_QUALITY,
+				format.mimeType,
+				format.quality,
 			);
 		} catch (error) {
-			reject(error instanceof Error ? error : new Error('WebP encoding failed'));
+			reject(error instanceof Error ? error : new Error(`${format.label} encoding failed`));
 		}
 	});
 }
 
-function isWebpBlob(blob: Blob): boolean {
+function isEncodedBlob(blob: Blob, format: CompressFormat): boolean {
 	const [type] = blob.type.split(';', 1);
-	return type?.trim().toLowerCase() === WEBP_MIME;
+	return type?.trim().toLowerCase() === format.mimeType;
 }
 
 /**
- * Write the WebP bytes, then rename when the extension has to change.
+ * Write the encoded bytes, then rename when the extension has to change.
  * Writing first means a failed rename can restore the original bytes.
  * `fileManager.renameFile` keeps links pointed at the attachment.
  */
-export async function replaceWithWebp(
+export async function replaceWithEncoded(
 	app: App,
 	file: TFile,
 	compressed: ArrayBuffer,
+	format: CompressFormat,
 ): Promise<string> {
 	const current = app.vault.getAbstractFileByPath(file.path);
 	if (!(current instanceof TFile)) {
 		throw new Error('File no longer exists');
 	}
 
-	const destination = webpDestination(app, current);
+	const destination = encodedDestination(app, current, format);
 	if (destination === current.path) {
 		await app.vault.modifyBinary(current, compressed);
 		return current.path;
@@ -171,11 +226,11 @@ export async function replaceWithWebp(
 	return destination;
 }
 
-function webpDestination(app: App, file: TFile): string {
-	if (file.extension.toLowerCase() === 'webp') {
+function encodedDestination(app: App, file: TFile, format: CompressFormat): string {
+	if (format.extensions.includes(file.extension.toLowerCase())) {
 		return file.path;
 	}
-	return availablePath(app, parentPath(file.path), file.basename, 'webp');
+	return availablePath(app, parentPath(file.path), file.basename, format.extension);
 }
 
 function availablePath(app: App, folder: string, basename: string, extension: string): string {
