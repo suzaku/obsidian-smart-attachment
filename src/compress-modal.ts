@@ -35,6 +35,16 @@ interface CompressOffer {
 	format: CompressFormat;
 }
 
+/** One finished compression round. Preview URLs stay valid until the dialog closes. */
+interface CachedRound {
+	readonly format: CompressFormat;
+	offers: CompressOffer[];
+	single: EncodedImage | null;
+	failureFile: TFile | null;
+	failure: unknown;
+	previewUrl: string | null;
+}
+
 const openModals = new Set<Modal>();
 let formatControlSeq = 0;
 
@@ -76,6 +86,11 @@ class CompressModal extends Modal {
 	private generation = 0;
 	private focusFormatOnRender = false;
 	private closed = false;
+	/**
+	 * Encoded bytes for formats already tried in this dialog.
+	 * Switching back must not encode again. Revoked only when the user decides.
+	 */
+	private readonly rounds = new Map<string, CachedRound>();
 
 	constructor(
 		app: App,
@@ -100,8 +115,7 @@ class CompressModal extends Modal {
 		openModals.delete(this);
 		this.lightbox?.close();
 		this.lightbox = null;
-		this.revokeSinglePreview();
-		this.revokeOffers(this.offers);
+		this.revokeCache();
 		this.contentEl.empty();
 	}
 
@@ -140,12 +154,28 @@ class CompressModal extends Modal {
 				return;
 			}
 			this.compressing = false;
+			this.rememberRound({
+				format,
+				offers: [],
+				single: encoded,
+				failureFile: null,
+				failure: null,
+				previewUrl: encodedPreviewUrl(encoded.compressed, format),
+			});
 			this.renderSingle(encoded);
 		} catch (error) {
 			if (!this.isCurrentRun(generation)) {
 				return;
 			}
 			this.compressing = false;
+			this.rememberRound({
+				format,
+				offers: [],
+				single: null,
+				failureFile: item.file,
+				failure: error,
+				previewUrl: null,
+			});
 			this.renderFailure(item.file, error);
 		}
 	}
@@ -175,6 +205,14 @@ class CompressModal extends Modal {
 			return;
 		}
 		this.compressing = false;
+		this.rememberRound({
+			format,
+			offers,
+			single: null,
+			failureFile: null,
+			failure: null,
+			previewUrl: null,
+		});
 		this.offers = offers;
 		this.renderBatch();
 	}
@@ -293,7 +331,7 @@ class CompressModal extends Modal {
 		this.modalEl.setAttribute('aria-busy', 'false');
 		this.renderFormatControl();
 
-		this.previewUrl = encodedPreviewUrl(offer.compressed, offer.format);
+		this.previewUrl = this.retainedPreviewUrl(offer);
 		const preview = contentEl.createEl('button', {
 			cls: 'smart-attachment-compress-preview-button',
 			attr: {
@@ -589,7 +627,7 @@ class CompressModal extends Modal {
 		}
 	}
 
-	/** One format for the whole selection. Switching it encodes every image again. */
+	/** One format for the whole selection. A format already encoded is shown from cache. */
 	private renderFormatControl(): void {
 		const row = this.contentEl.createDiv({ cls: 'smart-attachment-compress-format' });
 		const id = `smart-attachment-compress-format-${++formatControlSeq}`;
@@ -626,10 +664,42 @@ class CompressModal extends Modal {
 		const doc = this.containerEl.ownerDocument;
 		this.focusFormatOnRender = this.formatDropdown?.selectEl === doc.activeElement;
 		this.format = format;
-		this.revokeOffers(this.offers);
-		this.offers = [];
-		this.singleOffer = null;
+		const cached = this.rounds.get(format.id);
+		if (cached) {
+			this.showCached(cached);
+			return;
+		}
 		this.beginCompression();
+	}
+
+	private showCached(round: CachedRound): void {
+		this.compressing = false;
+		if (round.single) {
+			this.renderSingle(round.single);
+			return;
+		}
+		if (round.failureFile) {
+			this.renderFailure(round.failureFile, round.failure);
+			return;
+		}
+		this.offers = round.offers;
+		this.renderBatch();
+	}
+
+	private rememberRound(round: CachedRound): void {
+		this.rounds.set(round.format.id, round);
+	}
+
+	private retainedPreviewUrl(offer: EncodedImage): string {
+		const round = this.rounds.get(offer.format.id);
+		if (round?.previewUrl) {
+			return round.previewUrl;
+		}
+		const url = encodedPreviewUrl(offer.compressed, offer.format);
+		if (round) {
+			round.previewUrl = url;
+		}
+		return url;
 	}
 
 	private openPreview(
@@ -675,16 +745,22 @@ class CompressModal extends Modal {
 		this.summaryEl = null;
 		this.progressName = null;
 		this.progressStatus = null;
-		this.revokeSinglePreview();
+		// The displayed URL is owned by the format cache. Drop the reference only.
+		this.previewUrl = null;
 		this.contentEl.empty();
 		this.contentEl.removeClass('is-busy');
 	}
 
-	private revokeSinglePreview(): void {
-		if (this.previewUrl) {
-			URL.revokeObjectURL(this.previewUrl);
-			this.previewUrl = null;
+	private revokeCache(): void {
+		for (const round of this.rounds.values()) {
+			if (round.previewUrl) {
+				URL.revokeObjectURL(round.previewUrl);
+				round.previewUrl = null;
+			}
+			this.revokeOffers(round.offers);
 		}
+		this.rounds.clear();
+		this.previewUrl = null;
 	}
 
 	private revokeOffers(offers: readonly CompressOffer[]): void {
