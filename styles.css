@@ -361,10 +361,6 @@ body.is-grabbing .smart-attachment-image-lightbox.is-zoomed .smart-attachment-im
 	margin-top: 0.85em;
 }
 
-.smart-attachment-compress-result-meta.is-larger {
-	color: var(--text-warning);
-}
-
 .smart-attachment-compress-batch-thumb {
 	all: unset;
 	cursor: zoom-in;

@@ -721,7 +721,6 @@ class CompressBatchModal extends Modal {
 			offer.file,
 			offer.originalSize,
 			offer.compressed.byteLength,
-			'smart-attachment-compress-batch-compare',
 		);
 		if (offer.note) {
 			body.createDiv({
@@ -1224,10 +1223,9 @@ function appendCompressionComparison(
 	file: TFile,
 	originalSize: number,
 	compressedSize: number,
-	cls?: string,
 ): void {
 	const table = parent.createEl('table', {
-		cls: cls ? `smart-attachment-compress-compare ${cls}` : 'smart-attachment-compress-compare',
+		cls: 'smart-attachment-compress-compare',
 	});
 	appendCompareHeader(table);
 	const body = table.createEl('tbody');
