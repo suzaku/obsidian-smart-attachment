@@ -10,12 +10,22 @@ import {
 	promptForAttachments,
 } from './compress-prompt';
 import { imageFormatForExtension } from './media-file';
+import {
+	DEFAULT_SETTINGS,
+	normalizeSettings,
+	type SmartAttachmentSettings,
+	SmartAttachmentSettingTab,
+} from './settings';
 
 export default class SmartAttachmentPlugin extends Plugin {
+	settings: SmartAttachmentSettings = { ...DEFAULT_SETTINGS };
+
 	private unloaded = false;
 	private ingest: AttachmentIngest | null = null;
 
-	onload(): void {
+	async onload(): Promise<void> {
+		await this.loadSettings();
+		this.addSettingTab(new SmartAttachmentSettingTab(this.app, this));
 		this.ingest = new AttachmentIngest(this.app, (batch) => {
 			void this.promptBatch(batch);
 		});
@@ -54,8 +64,16 @@ export default class SmartAttachmentPlugin extends Plugin {
 			entries.push(await this.promptEntry(attachment));
 		}
 		if (!this.unloaded) {
-			promptForAttachments(this.app, entries);
+			promptForAttachments(this.app, entries, this.settings);
 		}
+	}
+
+	async saveSettings(): Promise<void> {
+		await this.saveData(this.settings);
+	}
+
+	private async loadSettings(): Promise<void> {
+		this.settings = normalizeSettings(await this.loadData());
 	}
 
 	private async promptEntry(attachment: RecordedAttachment): Promise<AttachmentPromptEntry> {

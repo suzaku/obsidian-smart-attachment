@@ -1,12 +1,12 @@
 import { type App, ButtonComponent, Notice, type TFile } from 'obsidian';
 import { describeImage, formatBytes } from './compress-format';
 import { type CompressInput, dismissCompressModals, openCompressModal } from './compress-modal';
+import type { SmartAttachmentSettings } from './settings';
 
 /** Long enough to read the file info, short enough that ignoring it does nothing. */
 const PROMPT_DURATION_MS = 15_000;
 /** A list takes longer to read than a single file, and ignoring it still does nothing. */
 const BATCH_PROMPT_DURATION_MS = 30_000;
-const COMPRESS_MIN_BYTES = 1024 * 1024;
 
 const openPrompts = new Set<Notice>();
 let session = 0;
@@ -27,27 +27,36 @@ export function dismissCompressPrompts(): void {
 	dismissCompressModals();
 }
 
-/** One notice for the whole paste or drop, listing only files over 1 MB. */
-export function promptForAttachments(app: App, entries: readonly AttachmentPromptEntry[]): void {
-	const compressible = entries.filter(canCompress);
+/** One notice for the whole paste or drop, listing images at least the size threshold. */
+export function promptForAttachments(
+	app: App,
+	entries: readonly AttachmentPromptEntry[],
+	settings: SmartAttachmentSettings,
+): void {
+	const compressible = entries.filter((entry) => canCompress(entry, settings.compressMinBytes));
 	if (compressible.length === 0) {
 		return;
 	}
 	if (compressible.length === 1) {
 		const only = compressible[0];
 		if (only?.file) {
-			promptToCompressImage(app, only.file, only.size);
+			promptToCompressImage(app, only.file, only.size, settings);
 		}
 		return;
 	}
-	promptToCompressSelection(app, compressible);
+	promptToCompressSelection(app, compressible, settings);
 }
 
-function canCompress(entry: AttachmentPromptEntry): boolean {
-	return entry.image && entry.file !== null && entry.size >= COMPRESS_MIN_BYTES;
+function canCompress(entry: AttachmentPromptEntry, minBytes: number): boolean {
+	return entry.image && entry.file !== null && entry.size >= minBytes;
 }
 
-function promptToCompressImage(app: App, file: TFile, size: number): void {
+function promptToCompressImage(
+	app: App,
+	file: TFile,
+	size: number,
+	settings: SmartAttachmentSettings,
+): void {
 	const prompt = beginPrompt();
 	const fragment = createFragment((root) => {
 		const notice = root.createDiv({ cls: 'smart-attachment-compress-prompt' });
@@ -68,7 +77,7 @@ function promptToCompressImage(app: App, file: TFile, size: number): void {
 			.setCta()
 			.onClick(() => {
 				if (prompt.finish(true)) {
-					openCompressModal(app, [{ file, size }], prompt.isCurrent);
+					openCompressModal(app, [{ file, size }], prompt.isCurrent, settings);
 				}
 			});
 		new ButtonComponent(actions).setButtonText('Cancel').onClick(() => {
@@ -78,11 +87,16 @@ function promptToCompressImage(app: App, file: TFile, size: number): void {
 	prompt.show(fragment, PROMPT_DURATION_MS);
 }
 
-function promptToCompressSelection(app: App, entries: readonly AttachmentPromptEntry[]): void {
+function promptToCompressSelection(
+	app: App,
+	entries: readonly AttachmentPromptEntry[],
+	settings: SmartAttachmentSettings,
+): void {
 	const prompt = beginPrompt();
+	const minBytes = settings.compressMinBytes;
 	const selected = new Set<TFile>();
 	for (const entry of entries) {
-		if (canCompress(entry) && entry.file) {
+		if (canCompress(entry, minBytes) && entry.file) {
 			selected.add(entry.file);
 		}
 	}
@@ -98,7 +112,7 @@ function promptToCompressSelection(app: App, entries: readonly AttachmentPromptE
 			return;
 		}
 		// One remaining checkbox still gets the large preview. The modal owns that branch.
-		openCompressModal(app, chosen, prompt.isCurrent);
+		openCompressModal(app, chosen, prompt.isCurrent, settings);
 	};
 
 	const updateButton = () => {
@@ -122,7 +136,7 @@ function promptToCompressSelection(app: App, entries: readonly AttachmentPromptE
 		});
 		notice.createDiv({
 			cls: 'smart-attachment-compress-prompt-name',
-			text: selectionSummary(entries.length),
+			text: selectionSummary(entries.length, minBytes),
 		});
 
 		const list = notice.createEl('ul', { cls: 'smart-attachment-compress-prompt-list' });
@@ -186,9 +200,12 @@ function chosenFiles(
 	});
 }
 
-function selectionSummary(count: number): string {
+function selectionSummary(count: number, minBytes: number): string {
 	const noun = count === 1 ? 'file' : 'files';
-	return `${count} ${noun} larger than ${formatBytes(COMPRESS_MIN_BYTES)}`;
+	if (minBytes <= 0) {
+		return `${count} ${noun}`;
+	}
+	return `${count} ${noun} of ${formatBytes(minBytes)} or larger`;
 }
 
 interface PromptHandle {

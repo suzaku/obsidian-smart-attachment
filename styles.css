@@ -433,3 +433,7 @@ body.is-grabbing .smart-attachment-image-lightbox.is-zoomed .smart-attachment-im
 .smart-attachment-compress-result.is-busy .smart-attachment-compress-batch-list {
 	pointer-events: none;
 }
+
+.smart-attachment-size-threshold input[type="text"] {
+	width: 8em;
+}

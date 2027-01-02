@@ -19,7 +19,6 @@ import {
 	type CompressFormat,
 	compressFormatById,
 	DEFAULT_COMPRESS_FORMAT,
-	DEFAULT_QUALITY_PERCENT,
 	type EncodedImage,
 	encodedPreviewUrl,
 	encodeVaultImage,
@@ -31,6 +30,7 @@ import {
 	replaceWithEncoded,
 } from './encode';
 import { ImageLightbox } from './image-lightbox';
+import type { SmartAttachmentSettings } from './settings';
 
 export interface CompressInput {
 	readonly file: TFile;
@@ -71,11 +71,12 @@ export function openCompressModal(
 	app: App,
 	files: readonly CompressInput[],
 	isCurrent: () => boolean,
+	settings: SmartAttachmentSettings,
 ): void {
 	if (files.length === 0) {
 		return;
 	}
-	new CompressModal(app, files, isCurrent).open();
+	new CompressModal(app, files, isCurrent, settings).open();
 }
 
 export function dismissCompressModals(): void {
@@ -87,8 +88,8 @@ export function dismissCompressModals(): void {
 
 class CompressModal extends Modal {
 	private readonly single: boolean;
-	private format: CompressFormat = DEFAULT_COMPRESS_FORMAT;
-	private quality = DEFAULT_QUALITY_PERCENT;
+	private format: CompressFormat;
+	private quality: number;
 	private singleOffer: EncodedImage | null = null;
 	private offers: CompressOffer[] = [];
 	private previewUrl: string | null = null;
@@ -121,9 +122,12 @@ class CompressModal extends Modal {
 		app: App,
 		private readonly files: readonly CompressInput[],
 		private readonly isCurrent: () => boolean,
+		settings: SmartAttachmentSettings,
 	) {
 		super(app);
 		this.single = files.length === 1;
+		this.format = compressFormatById(settings.defaultFormat) ?? DEFAULT_COMPRESS_FORMAT;
+		this.quality = normalizeQuality(settings.defaultQuality);
 		openModals.add(this);
 	}
 

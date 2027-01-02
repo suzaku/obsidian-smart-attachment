@@ -29,13 +29,14 @@ const JPEG_FORMAT: CompressFormat = {
 	extensions: ImageFormat.Jpeg.extensions,
 };
 
-/** Inclusive percent steps offered by the preview slider. 80 stays the default. */
+/** Inclusive percent steps offered by the preview slider and plugin settings. */
 export const QUALITY_PERCENT_MIN = 10;
 export const QUALITY_PERCENT_MAX = 100;
 export const QUALITY_PERCENT_STEP = 10;
+/** Saved default, and the fallback when a quality is missing or invalid. */
 export const DEFAULT_QUALITY_PERCENT = 80;
 
-/** WebP stays the default. JPEG is chosen from the preview, for the whole selection. */
+/** WebP is the saved default. JPEG can be chosen in the preview for the whole selection. */
 export const COMPRESS_FORMATS: readonly CompressFormat[] = [WEBP_FORMAT, JPEG_FORMAT];
 
 export const DEFAULT_COMPRESS_FORMAT = WEBP_FORMAT;
